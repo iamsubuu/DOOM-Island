@@ -108,4 +108,50 @@ public sealed class DomainAndViewModelTests
         Assert.False(snappy.Instant);
         Assert.True(snappy.Period < TimeSpan.FromMilliseconds(200));
     }
+
+    [Fact]
+    public async Task SystemViewModel_SelectAudioDeviceAsync_ShouldUpdateActiveDeviceOnlyOnSuccess()
+    {
+        var service = Substitute.For<ISystemMonitorService>();
+        var initial = new SystemMetrics(
+            BatteryLevel: 100,
+            HasBattery: false,
+            IsCharging: true,
+            Volume: 20,
+            IsMuted: false,
+            Brightness: 100,
+            BrightnessSupported: false,
+            WifiConnected: true,
+            WifiNetwork: "Wi-Fi",
+            WifiSignal: 4,
+            MicActive: false,
+            MicMuted: false,
+            CameraActive: false,
+            CpuUsage: 15,
+            RamUsage: 50,
+            RamUsedGb: 4.0,
+            RamTotalGb: 8.0,
+            ActiveAudioDeviceId: "dev-1",
+            AudioDevices:
+            [
+                new AudioDevice("dev-1", "Speakers", AudioDeviceKind.Speakers, "48 kHz"),
+                new AudioDevice("dev-2", "HDMI", AudioDeviceKind.Speakers, "48 kHz")
+            ]);
+        service.CaptureMetricsAsync(Arg.Any<CancellationToken>()).Returns(initial);
+        service.SetDefaultAudioDeviceAsync("dev-2", Arg.Any<CancellationToken>()).Returns(true);
+        service.SetDefaultAudioDeviceAsync("dev-missing", Arg.Any<CancellationToken>()).Returns(false);
+
+        var vm = new SystemViewModel(service);
+        await vm.RefreshAsync();
+
+        Assert.False(await vm.SelectAudioDeviceAsync(null));
+        Assert.False(await vm.SelectAudioDeviceAsync("dev-missing"));
+        Assert.Equal("dev-1", vm.Metrics.ActiveAudioDeviceId);
+
+        Assert.True(await vm.SelectAudioDeviceAsync("dev-2"));
+        Assert.Equal("dev-2", vm.Metrics.ActiveAudioDeviceId);
+        Assert.Equal("6.1 / 8 GB", SystemViewModel.FormatMemorySummary(6.1, 8.0));
+        Assert.Equal("5.6 / 8 GB", SystemViewModel.FormatMemorySummary(5.6, 8.0));
+        Assert.Equal("6.0 / 16 GB", SystemViewModel.FormatMemorySummary(6.0, 16.0));
+    }
 }

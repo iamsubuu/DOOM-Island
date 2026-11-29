@@ -108,19 +108,48 @@ public sealed class WindowsSystemMonitorService : ISystemMonitorService, IDispos
 
     public Task<bool> SetDefaultAudioDeviceAsync(string deviceId, CancellationToken cancellationToken = default)
     {
-        try
-        {
-            var policyConfig = (IPolicyConfig)new PolicyConfigClient();
-            policyConfig.SetDefaultEndpoint(deviceId, ERole.eConsole);
-            policyConfig.SetDefaultEndpoint(deviceId, ERole.eMultimedia);
-            policyConfig.SetDefaultEndpoint(deviceId, ERole.eCommunications);
-            Marshal.ReleaseComObject(policyConfig);
-            return Task.FromResult(true);
-        }
-        catch
+        if (string.IsNullOrWhiteSpace(deviceId))
         {
             return Task.FromResult(false);
         }
+
+        return Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            object? client = null;
+            try
+            {
+                client = new PolicyConfigClient();
+                if (client is IPolicyConfig policyConfig)
+                {
+                    var ok = policyConfig.SetDefaultEndpoint(deviceId, ERole.eConsole) >= 0 &&
+                             policyConfig.SetDefaultEndpoint(deviceId, ERole.eMultimedia) >= 0 &&
+                             policyConfig.SetDefaultEndpoint(deviceId, ERole.eCommunications) >= 0;
+                    return ok;
+                }
+
+                if (client is IPolicyConfigVista policyConfigVista)
+                {
+                    var ok = policyConfigVista.SetDefaultEndpoint(deviceId, ERole.eConsole) >= 0 &&
+                             policyConfigVista.SetDefaultEndpoint(deviceId, ERole.eMultimedia) >= 0 &&
+                             policyConfigVista.SetDefaultEndpoint(deviceId, ERole.eCommunications) >= 0;
+                    return ok;
+                }
+
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (client is not null && Marshal.IsComObject(client))
+                {
+                    try { Marshal.ReleaseComObject(client); } catch { }
+                }
+            }
+        }, cancellationToken);
     }
 
     private (bool HasBattery, int Pct, bool Charging) ReadBattery()
@@ -206,10 +235,16 @@ public sealed class WindowsSystemMonitorService : ISystemMonitorService, IDispos
                             ? AudioDeviceKind.Interface
                             : AudioDeviceKind.Speakers;
 
-                    using var client = dev.CreateAudioClient();
-                    var rate = client?.MixFormat is { } fmt
-                        ? $"{fmt.SampleRate / 1000.0:0.#} kHz · {fmt.BitsPerSample}-bit"
-                        : "Active";
+                    var rate = "Active";
+                    try
+                    {
+                        using var client = dev.CreateAudioClient();
+                        if (client?.MixFormat is { } fmt)
+                        {
+                            rate = $"{fmt.SampleRate / 1000.0:0.#} kHz · {fmt.BitsPerSample}-bit";
+                        }
+                    }
+                    catch { }
 
                     list.Add(new AudioDevice(dev.ID, dev.FriendlyName, kind, rate));
                 }
@@ -386,6 +421,22 @@ public sealed class WindowsSystemMonitorService : ISystemMonitorService, IDispos
         [PreserveSig] int ResetDeviceFormat(string pszDeviceName);
         [PreserveSig] int SetDeviceFormat(string pszDeviceName, IntPtr pEndpointFormat, IntPtr mixFormat);
         [PreserveSig] int GetProcessingPeriod(string pszDeviceName, bool bDefault, IntPtr pmftDefaultPeriod, IntPtr pmftMinimumPeriod);
+        [PreserveSig] int SetProcessingPeriod(string pszDeviceName, IntPtr pmftPeriod);
+        [PreserveSig] int GetShareMode(string pszDeviceName, IntPtr pMode);
+        [PreserveSig] int SetShareMode(string pszDeviceName, IntPtr mode);
+        [PreserveSig] int GetPropertyValue(string pszDeviceName, bool bFxStore, IntPtr key, IntPtr pv);
+        [PreserveSig] int SetPropertyValue(string pszDeviceName, bool bFxStore, IntPtr key, IntPtr pv);
+        [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string pszDeviceName, ERole role);
+        [PreserveSig] int SetEndpointVisibility(string pszDeviceName, bool bVisible);
+    }
+
+    [ComImport, Guid("568B9108-44BF-40B4-9006-86AFE5B5A620"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IPolicyConfigVista
+    {
+        [PreserveSig] int GetMixFormat(string pszDeviceName, IntPtr ppFormat);
+        [PreserveSig] int GetDeviceFormat(string pszDeviceName, int bDefault, IntPtr ppFormat);
+        [PreserveSig] int SetDeviceFormat(string pszDeviceName, IntPtr pEndpointFormat, IntPtr mixFormat);
+        [PreserveSig] int GetProcessingPeriod(string pszDeviceName, int bDefault, IntPtr pmftDefaultPeriod, IntPtr pmftMinimumPeriod);
         [PreserveSig] int SetProcessingPeriod(string pszDeviceName, IntPtr pmftPeriod);
         [PreserveSig] int GetShareMode(string pszDeviceName, IntPtr pMode);
         [PreserveSig] int SetShareMode(string pszDeviceName, IntPtr mode);

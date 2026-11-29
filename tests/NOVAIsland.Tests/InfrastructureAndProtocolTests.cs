@@ -6,6 +6,7 @@ using NOVAIsland.Core.Enums;
 using NOVAIsland.Core.Models;
 using NOVAIsland.Core.Protocol;
 using NOVAIsland.Infrastructure.Persistence;
+using NOVAIsland.Infrastructure.Platform;
 using NOVAIsland.Services.Lyrics;
 using NOVAIsland.Services.Media;
 using Xunit;
@@ -154,6 +155,25 @@ public sealed class InfrastructureAndProtocolTests : IDisposable
         var second = await svc.GetLyricsAsync("Obsidian Horizon", "Kiasmos", "Monolith", 240, allowNetwork: false);
         Assert.NotNull(second);
         Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task WindowsSystemMonitorService_SetDefaultAudioDevice_ShouldValidateInputAndSwitchActiveEndpoint()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var monitor = new WindowsSystemMonitorService();
+        Assert.False(await monitor.SetDefaultAudioDeviceAsync(string.Empty));
+        Assert.False(await monitor.SetDefaultAudioDeviceAsync("nonexistent-audio-endpoint-id"));
+
+        var metrics = await monitor.CaptureMetricsAsync();
+        if (!string.IsNullOrWhiteSpace(metrics.ActiveAudioDeviceId))
+        {
+            Assert.True(await monitor.SetDefaultAudioDeviceAsync(metrics.ActiveAudioDeviceId));
+        }
     }
 
     private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler

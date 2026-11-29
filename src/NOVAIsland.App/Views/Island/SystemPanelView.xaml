@@ -77,7 +77,14 @@
         <!-- Audio Output Devices -->
         <StackPanel Spacing="6">
             <TextBlock Text="Audio Output Device" FontSize="11" Foreground="{StaticResource IslandTextSecondaryBrush}" />
-            <GridView x:Name="AudioDevicesGrid" SelectionMode="None" MaxHeight="96" />
+            <ScrollViewer MaxHeight="116" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <Grid x:Name="AudioDevicesGrid" ColumnSpacing="6" RowSpacing="6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                </Grid>
+            </ScrollViewer>
         </StackPanel>
 
         <!-- CPU & RAM -->

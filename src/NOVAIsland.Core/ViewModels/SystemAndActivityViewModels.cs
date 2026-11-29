@@ -182,8 +182,27 @@ public sealed partial class SystemViewModel : ObservableObject
         _systemService.SetBrightnessAsync(Math.Clamp(brightnessPercent, 0, 100));
 
     [RelayCommand]
-    public Task<bool> SelectAudioDeviceAsync(string? deviceId) =>
-        string.IsNullOrEmpty(deviceId) ? Task.FromResult(false) : _systemService.SetDefaultAudioDeviceAsync(deviceId);
+    public async Task<bool> SelectAudioDeviceAsync(string? deviceId)
+    {
+        if (string.IsNullOrEmpty(deviceId))
+        {
+            return false;
+        }
+
+        var switched = await _systemService.SetDefaultAudioDeviceAsync(deviceId);
+        if (switched)
+        {
+            NovaUiDispatcher.Post(() =>
+            {
+                Metrics = Metrics with { ActiveAudioDeviceId = deviceId };
+            });
+        }
+
+        return switched;
+    }
+
+    public static string FormatMemorySummary(double usedGb, double totalGb) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{usedGb:0.0} / {totalGb:0.#} GB");
 }
 
 public sealed partial class ActivityViewModel : ObservableObject
