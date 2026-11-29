@@ -5,6 +5,7 @@
  */
 const HOST_NAME = 'com.doomisland.host';
 const WS_URL = 'ws://127.0.0.1:47392/doomisland';
+const WS_HEALTH_URL = 'http://127.0.0.1:47392/health';
 const MAX_QUEUE_SIZE = 100;
 
 let nativePort = null;
@@ -12,6 +13,7 @@ let nativeConfirmed = false;
 let nativeConfirmTimer = null;
 let nativeFailed = false;
 let wsSocket = null;
+let connecting = false;
 let bridgeEnabled = true;
 let reconnectAttempt = 0;
 let reconnectTimer = null;
@@ -39,8 +41,8 @@ function makeEnvelope(type, tabId, windowId, payload) {
     messageId: crypto.randomUUID(),
     timestampUtc: new Date().toISOString(),
     browser: detectBrowserName(),
-    tabId: tabId ?? null,
-    windowId: windowId ?? null,
+    tabId: tabId ?? 0,
+    windowId: windowId ?? 0,
     payload: payload ?? {},
   };
 }
@@ -161,15 +163,37 @@ function syncExistingMediaTabs() {
   });
 }
 
-function connectBridge() {
-  if (!bridgeEnabled) return;
+async function probeWebSocketHealth() {
+  try {
+    const res = await fetch(WS_HEALTH_URL, { cache: 'no-store' });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function connectBridge() {
+  if (!bridgeEnabled || connecting) return;
   if (nativePort || (wsSocket && (wsSocket.readyState === WebSocket.OPEN || wsSocket.readyState === WebSocket.CONNECTING))) {
     return;
   }
-  if (!nativeFailed) {
-    connectNative();
-  } else {
-    connectWebSocket();
+
+  connecting = true;
+  try {
+    // Prefer loopback WebSocket whenever the desktop app is listening (avoids missing native host errors in MSIX/Store).
+    if (await probeWebSocketHealth()) {
+      connectWebSocket();
+      return;
+    }
+
+    if (!nativeFailed) {
+      connectNative();
+      return;
+    }
+
+    scheduleReconnect();
+  } finally {
+    connecting = false;
   }
 }
 
@@ -225,9 +249,9 @@ function handleNativeDisconnect() {
   nativeConfirmed = false;
 
   if (!wasConfirmed) {
-    // Native host missing or blocked (e.g. MSIX/Store install): fall back immediately to loopback WebSocket bridge.
+    // Native host missing or blocked (e.g. MSIX/Store install): stop retrying Native Messaging and wait for WebSocket bridge.
     nativeFailed = true;
-    connectWebSocket();
+    scheduleReconnect();
     return;
   }
   scheduleReconnect();

@@ -40,6 +40,21 @@ public static class NativeMessageTypes
     };
 }
 
+public sealed class NullableToZeroInt32Converter : JsonConverter<int>
+{
+    public override int Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Null)
+        {
+            return 0;
+        }
+        return reader.TokenType == JsonTokenType.Number ? reader.GetInt32() : 0;
+    }
+
+    public override void Write(Utf8JsonWriter writer, int value, JsonSerializerOptions options) =>
+        writer.WriteNumberValue(value);
+}
+
 public sealed class NativeMessageEnvelope
 {
     public int Version { get; set; } = NativeMessageTypes.ProtocolVersion;
@@ -47,8 +62,13 @@ public sealed class NativeMessageEnvelope
     public string MessageId { get; set; } = Guid.NewGuid().ToString("D");
     public string TimestampUtc { get; set; } = DateTimeOffset.UtcNow.ToString("O");
     public string Browser { get; set; } = "chrome";
+
+    [JsonConverter(typeof(NullableToZeroInt32Converter))]
     public int TabId { get; set; }
+
+    [JsonConverter(typeof(NullableToZeroInt32Converter))]
     public int WindowId { get; set; }
+
     public JsonElement Payload { get; set; }
 }
 

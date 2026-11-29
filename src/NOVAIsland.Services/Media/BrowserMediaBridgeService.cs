@@ -501,10 +501,22 @@ public sealed class BrowserMediaBridgeService : IBrowserMediaBridge, IAsyncDispo
             }
 
             var requestText = Encoding.ASCII.GetString(headerBuf, 0, headerEnd);
+            var requestLine = requestText.Split("\r\n", 2, StringSplitOptions.None)[0];
             var headers = ParseHttpHeaders(requestText);
             headers.TryGetValue("Upgrade", out var upgrade);
             headers.TryGetValue("Sec-WebSocket-Key", out var wsKey);
             headers.TryGetValue("Origin", out var origin);
+
+            if (!string.Equals(upgrade, "websocket", StringComparison.OrdinalIgnoreCase) &&
+                requestLine.StartsWith("GET /health", StringComparison.OrdinalIgnoreCase))
+            {
+                var okResp = Encoding.ASCII.GetBytes(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}");
+                await stream.WriteAsync(okResp, headerCts.Token);
+                await stream.FlushAsync(headerCts.Token);
+                tcp.Dispose();
+                return;
+            }
 
             if (!string.Equals(upgrade, "websocket", StringComparison.OrdinalIgnoreCase) ||
                 string.IsNullOrWhiteSpace(wsKey) ||
@@ -560,9 +572,17 @@ public sealed class BrowserMediaBridgeService : IBrowserMediaBridge, IAsyncDispo
                     continue;
                 }
 
-                var env = JsonSerializer.Deserialize<NativeMessageEnvelope>(
-                    msgStream.GetBuffer().AsSpan(0, (int)msgStream.Length),
-                    NativeMessageTypes.JsonOptions);
+                NativeMessageEnvelope? env;
+                try
+                {
+                    env = JsonSerializer.Deserialize<NativeMessageEnvelope>(
+                        msgStream.GetBuffer().AsSpan(0, (int)msgStream.Length),
+                        NativeMessageTypes.JsonOptions);
+                }
+                catch (JsonException)
+                {
+                    continue;
+                }
                 if (env is null || string.IsNullOrWhiteSpace(env.Type) || string.Equals(env.Type, "ping", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
@@ -597,7 +617,15 @@ public sealed class BrowserMediaBridgeService : IBrowserMediaBridge, IAsyncDispo
                 if (line is null) break;
                 if (Encoding.UTF8.GetByteCount(line) > NativeMessageTypes.MaxPayloadBytes) continue;
 
-                var env = JsonSerializer.Deserialize<NativeMessageEnvelope>(line, NativeMessageTypes.JsonOptions);
+                NativeMessageEnvelope? env;
+                try
+                {
+                    env = JsonSerializer.Deserialize<NativeMessageEnvelope>(line, NativeMessageTypes.JsonOptions);
+                }
+                catch (JsonException)
+                {
+                    continue;
+                }
                 if (env is not null && !string.IsNullOrWhiteSpace(env.Type))
                 {
                     ProcessIncomingEnvelope(env, conn);

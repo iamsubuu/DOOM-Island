@@ -6,7 +6,7 @@ const trackArtist = document.getElementById('trackArtist');
 
 function refresh() {
   chrome.runtime.sendMessage({ type: 'doom_popup_status' }, (res) => {
-    if (!res) return;
+    if (chrome.runtime.lastError || !res) return;
     toggle.checked = res.enabled;
     dot.className = res.connected ? 'dot ok' : 'dot';
     connText.textContent = !res.enabled
@@ -26,7 +26,10 @@ function refresh() {
 }
 
 toggle.addEventListener('change', () => {
-  chrome.runtime.sendMessage({ type: 'doom_popup_toggle', enabled: toggle.checked }, () => refresh());
+  chrome.runtime.sendMessage({ type: 'doom_popup_toggle', enabled: toggle.checked }, () => {
+    if (chrome.runtime.lastError) return;
+    refresh();
+  });
 });
 
 refresh();

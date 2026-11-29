@@ -225,6 +225,13 @@ public sealed class NativeMessagingEndToEndTests
         var port = bridge.BoundWebSocketPort.Value;
         var wsUri = new Uri($"ws://127.0.0.1:{port}/doomisland");
 
+        // 0. Health probe endpoint responds 200 OK without WebSocket upgrade
+        using (var http = new HttpClient())
+        {
+            var healthResp = await http.GetStringAsync($"http://127.0.0.1:{port}/health", cts.Token);
+            Assert.Contains("\"ok\":true", healthResp);
+        }
+
         // 1. Non-extension web origins must be rejected
         using (var rejectedClient = new ClientWebSocket())
         {
@@ -246,22 +253,20 @@ public sealed class NativeMessagingEndToEndTests
             }
         };
 
-        async Task SendEnvelopeAsync(NativeMessageEnvelope env)
+        async Task SendRawJsonAsync(string json)
         {
-            var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(env, NativeMessageTypes.JsonOptions));
+            var bytes = Encoding.UTF8.GetBytes(json);
             await client.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, cts.Token);
         }
 
-        await SendEnvelopeAsync(new NativeMessageEnvelope
-        {
-            Type = NativeMessageTypes.BrowserConnected,
-            Browser = "Google Chrome",
-            Payload = JsonSerializer.SerializeToElement(new BrowserConnectedPayload
-            {
-                ExtensionVersion = "2.5.4",
-                BrowserName = "Google Chrome"
-            }, NativeMessageTypes.JsonOptions)
-        });
+        async Task SendEnvelopeAsync(NativeMessageEnvelope env) =>
+            await SendRawJsonAsync(JsonSerializer.Serialize(env, NativeMessageTypes.JsonOptions));
+
+        // Regression test: JS browser_connected may send tabId:null, windowId:null without killing the connection
+        await SendRawJsonAsync("""
+            {"version":1,"type":"browser_connected","messageId":"m-1","timestampUtc":"2026-11-29T08:00:00.000Z","browser":"Google Chrome","tabId":null,"windowId":null,"payload":{"extensionVersion":"2.5.5","browserName":"Google Chrome"}}
+            """);
+        await SendRawJsonAsync("""{"version":1,"type":"ping"}""");
 
         await SendEnvelopeAsync(new NativeMessageEnvelope
         {
