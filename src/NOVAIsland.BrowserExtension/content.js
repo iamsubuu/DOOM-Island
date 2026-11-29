@@ -284,7 +284,7 @@
       switch (action) {
         case 'play':
           if (el) {
-            el.play().catch(() => {});
+            el.play().catch(() => { });
             return { success: true, reason: 'ok' };
           }
           {
