@@ -108,17 +108,27 @@ public sealed partial class MusicViewModel : ObservableObject
                                      string.Equals(CurrentSession.Title, current.Title, StringComparison.Ordinal) &&
                                      string.Equals(CurrentSession.Artist, current.Artist, StringComparison.Ordinal) &&
                                      string.Equals(CurrentSession.ArtworkUrl, current.ArtworkUrl, StringComparison.Ordinal) &&
-                                     Math.Abs(CurrentSession.DurationSeconds - current.DurationSeconds) < 0.5;
+                                     Math.Abs(CurrentSession.DurationSeconds - current.DurationSeconds) < 0.5 &&
+                                     Math.Abs(CurrentSession.PlaybackRate - current.PlaybackRate) < 0.01;
+
+            var estimatedPosition = current?.GetEstimatedPositionSeconds() ?? 0;
 
             if (sameActiveMetadata)
             {
-                LivePositionSeconds = current!.PositionSeconds;
-                _lastClockTicks = Stopwatch.GetTimestamp();
+                // Keep live playback smooth; ignore small <1.75s backward/poll jitter and sync on real seeks or pauses.
+                var drift = estimatedPosition - LivePositionSeconds;
+                if (current!.PlaybackState != BrowserPlaybackState.Playing ||
+                    drift >= 1.25 ||
+                    drift <= -1.75)
+                {
+                    LivePositionSeconds = estimatedPosition;
+                    _lastClockTicks = Stopwatch.GetTimestamp();
+                }
             }
             else
             {
                 CurrentSession = current;
-                LivePositionSeconds = current?.PositionSeconds ?? 0;
+                LivePositionSeconds = estimatedPosition;
                 _lastClockTicks = Stopwatch.GetTimestamp();
             }
 

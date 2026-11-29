@@ -43,6 +43,22 @@ public sealed class BrowserMediaSession
     public bool CanPrevious { get; set; }
     public bool CanSeek { get; set; }
     public DateTimeOffset LastUpdatedUtc { get; set; } = DateTimeOffset.UtcNow;
+
+    public double GetEstimatedPositionSeconds(DateTimeOffset? nowUtc = null)
+    {
+        var pos = Math.Max(0, PositionSeconds);
+        if (PlaybackState == BrowserPlaybackState.Playing && LastUpdatedUtc != default)
+        {
+            var elapsed = ((nowUtc ?? DateTimeOffset.UtcNow) - LastUpdatedUtc).TotalSeconds;
+            if (elapsed >= 0.15 && elapsed < 3600)
+            {
+                var rate = PlaybackRate > 0 ? PlaybackRate : 1.0;
+                pos += elapsed * rate;
+            }
+        }
+
+        return DurationSeconds > 0 ? Math.Clamp(pos, 0, DurationSeconds) : pos;
+    }
 }
 
 public sealed record ClipboardItem(

@@ -272,4 +272,81 @@ public sealed class CompositeBrowserMediaBridgeTests
     {
         Assert.Equal("amplhmapoeandecddkchambamhafdcgp", AppConstants.DefaultBrowserExtensionId);
     }
+
+    [Fact]
+    public async Task MusicViewModel_ExtrapolatesStaleExtensionPositionAndIgnoresSmallJitter()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"doom_timeline_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var settings = new BrowserIntegrationSettings { Enabled = true };
+            var db = new SqliteDbContext(Path.Combine(tempDir, "test.db"));
+            await using var extBridge = new BrowserMediaBridgeService();
+            await using var composite = new CompositeBrowserMediaBridge(extBridge, db, () => settings);
+            var vm = new MusicViewModel(composite);
+
+            extBridge.ProcessIncomingEnvelope(new NativeMessageEnvelope
+            {
+                Type = NativeMessageTypes.MediaDetected,
+                Browser = "Google Chrome",
+                TabId = 31,
+                Payload = JsonSerializer.SerializeToElement(new MediaPayload
+                {
+                    Origin = "https://www.youtube.com",
+                    UrlHost = "www.youtube.com",
+                    TabTitle = "YouTube Video",
+                    Title = "Timeline Test",
+                    Artist = "Creator",
+                    DurationSeconds = 300,
+                    PositionSeconds = 20,
+                    PlaybackRate = 1.0,
+                    PlaybackState = "playing",
+                    IsAudible = true,
+                    IsActiveBrowserTab = true
+                }, NativeMessageTypes.JsonOptions)
+            });
+
+            // Simulate elapsed playback (both local clock advance and stale bridge timestamp from 2s ago)
+            composite.CurrentSession!.LastUpdatedUtc = DateTimeOffset.UtcNow.AddSeconds(-2.0);
+            vm.LivePositionSeconds = 22.4;
+
+            // Background SyncFromBridge (e.g. from SMTC poll) must extrapolate instead of snapping back to 20s,
+            // and ignore sub-1.75s jitter (-0.4s)
+            vm.SyncFromBridge();
+            Assert.InRange(vm.LivePositionSeconds, 22.0, 22.6);
+
+            // Real backward seek (-10s) must still snap immediately
+            extBridge.ProcessIncomingEnvelope(new NativeMessageEnvelope
+            {
+                Type = NativeMessageTypes.PlaybackPositionUpdated,
+                Browser = "Google Chrome",
+                TabId = 31,
+                Payload = JsonSerializer.SerializeToElement(new PlaybackPositionPayload
+                {
+                    PositionSeconds = 10,
+                    DurationSeconds = 300,
+                    PlaybackRate = 1.0
+                }, NativeMessageTypes.JsonOptions)
+            });
+            Assert.InRange(vm.LivePositionSeconds, 9.9, 10.2);
+
+            // BrowserMediaSession.GetEstimatedPositionSeconds freezes when paused
+            var paused = new BrowserMediaSession
+            {
+                PositionSeconds = 45,
+                DurationSeconds = 180,
+                PlaybackState = BrowserPlaybackState.Paused,
+                LastUpdatedUtc = DateTimeOffset.UtcNow.AddSeconds(-10)
+            };
+            Assert.Equal(45, paused.GetEstimatedPositionSeconds());
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
 }

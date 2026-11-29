@@ -132,8 +132,11 @@ public sealed class CompositeBrowserMediaBridge : IBrowserMediaBridge, IAsyncDis
                 if (matchingSmtc is not null && matchingSmtc.Model.DurationSeconds > 0 &&
                     (ext.DurationSeconds <= 0 || ext.Origin.Contains("spotify.com", StringComparison.OrdinalIgnoreCase)))
                 {
+                    var nowUtc = DateTimeOffset.UtcNow;
                     ext.DurationSeconds = matchingSmtc.Model.DurationSeconds;
-                    ext.PositionSeconds = matchingSmtc.Model.PositionSeconds;
+                    ext.PositionSeconds = matchingSmtc.Model.GetEstimatedPositionSeconds(nowUtc);
+                    ext.PlaybackRate = matchingSmtc.Model.PlaybackRate;
+                    ext.LastUpdatedUtc = nowUtc;
                     ext.CanSeek = ext.CanSeek || matchingSmtc.Model.CanSeek;
                     ext.CanNext = ext.CanNext || matchingSmtc.Model.CanNext;
                     ext.CanPrevious = ext.CanPrevious || matchingSmtc.Model.CanPrevious;

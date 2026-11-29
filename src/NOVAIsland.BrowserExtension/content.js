@@ -10,7 +10,17 @@
   let lastSnapshotHash = '';
   let lastState = 'none';
   let lastPositionTick = 0;
+  let lastSentPosition = 0;
+  let lastSentPositionTime = 0;
+  let lastSentRate = 1.0;
   let trackedElement = null;
+
+  function recordPositionAnchor(snap, now) {
+    lastPositionTick = now;
+    lastSentPosition = Number.isFinite(snap.positionSeconds) ? snap.positionSeconds : 0;
+    lastSentPositionTime = now;
+    lastSentRate = snap.playbackRate > 0 ? snap.playbackRate : 1.0;
+  }
 
   function isIgnoredCanvasOrMutedElement(el) {
     if (!el) return true;
@@ -218,11 +228,16 @@
       if (lastState !== 'none') {
         lastState = 'none';
         lastSnapshotHash = '';
+        lastPositionTick = 0;
+        lastSentPosition = 0;
+        lastSentPositionTime = 0;
+        lastSentRate = 1.0;
         safeSend({ kind: 'media_stopped', reason: 'stopped' });
       }
       return;
     }
 
+    const now = Date.now();
     const metaHash = JSON.stringify([
       snap.title,
       snap.artist,
@@ -235,28 +250,43 @@
     if (lastState === 'none') {
       lastSnapshotHash = metaHash;
       lastState = snap.playbackState;
+      recordPositionAnchor(snap, now);
       safeSend({ kind: 'media_detected', snapshot: snap });
       return;
     }
 
     if (metaHash !== lastSnapshotHash) {
       lastSnapshotHash = metaHash;
+      recordPositionAnchor(snap, now);
       safeSend({ kind: 'media_metadata_updated', snapshot: snap });
+      forcePosition = false;
     }
 
     if (snap.playbackState !== lastState) {
       lastState = snap.playbackState;
+      recordPositionAnchor(snap, now);
       safeSend({
         kind: 'playback_state_changed',
         playbackState: snap.playbackState,
         positionSeconds: snap.positionSeconds,
         playbackRate: snap.playbackRate,
       });
+      return;
     }
 
-    const now = Date.now();
-    if (forcePosition || (snap.playbackState === 'playing' && now - lastPositionTick >= 950)) {
-      lastPositionTick = now;
+    // Avoid spamming 1s position ticks during steady playback (prevents ~1s back-and-forth snap against app/SMTC clock).
+    // Only emit position updates on explicit events (seeked/ratechange/command) or genuine seek/drift jumps.
+    const elapsedSec = lastSentPositionTime > 0 ? Math.max(0, (now - lastSentPositionTime) / 1000) : 0;
+    const expectedPosition = snap.playbackState === 'playing'
+      ? lastSentPosition + elapsedSec * lastSentRate
+      : lastSentPosition;
+    const driftSeconds = Math.abs(snap.positionSeconds - expectedPosition);
+    const rateChanged = Math.abs((snap.playbackRate > 0 ? snap.playbackRate : 1.0) - lastSentRate) > 0.01;
+    const jumpedWhilePlaying = snap.playbackState === 'playing' && driftSeconds >= 2.2;
+    const jumpedWhilePaused = snap.playbackState === 'paused' && driftSeconds >= 1.0;
+
+    if (forcePosition || (now - lastPositionTick >= 950 && (rateChanged || jumpedWhilePlaying || jumpedWhilePaused))) {
+      recordPositionAnchor(snap, now);
       safeSend({
         kind: 'playback_position_updated',
         positionSeconds: snap.positionSeconds,
@@ -270,7 +300,7 @@
     if (!el || el.__doomAttached) return;
     el.__doomAttached = true;
 
-    ['play', 'pause', 'ended', 'loadedmetadata', 'durationchange'].forEach((evt) => {
+    ['play', 'playing', 'pause', 'ended', 'loadedmetadata', 'durationchange'].forEach((evt) => {
       el.addEventListener(evt, () => emitIfChanged(true), { passive: true });
     });
     el.addEventListener('seeked', () => emitIfChanged(true), { passive: true });
