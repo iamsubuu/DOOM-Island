@@ -4,11 +4,22 @@
  * and routes commands between DOOM Island and active browser media tabs.
  */
 const HOST_NAME = 'com.doomisland.host';
+const WS_URL = 'ws://127.0.0.1:47392/doomisland';
+const MAX_QUEUE_SIZE = 100;
 
 let nativePort = null;
+let nativeConfirmed = false;
+let nativeConfirmTimer = null;
+let nativeFailed = false;
+let wsSocket = null;
 let bridgeEnabled = true;
 let reconnectAttempt = 0;
+let reconnectTimer = null;
+let keepaliveTimer = null;
 let activeMediaTabId = null;
+
+/** @type {any[]} */
+const outboundQueue = [];
 
 /** @type {Map<number, { tabId: number, windowId: number, isAudible: boolean, isActiveBrowserTab: boolean, snapshot: any, updatedAt: number }>} */
 const mediaTabs = new Map();
@@ -34,13 +45,95 @@ function makeEnvelope(type, tabId, windowId, payload) {
   };
 }
 
-function sendNative(type, tabId, windowId, payload) {
-  if (!bridgeEnabled || !nativePort) return;
-  try {
-    nativePort.postMessage(makeEnvelope(type, tabId, windowId, payload));
-  } catch {
-    handleNativeDisconnect();
+function isTransportReady() {
+  return Boolean(
+    (nativePort && nativeConfirmed) ||
+    (wsSocket && wsSocket.readyState === WebSocket.OPEN)
+  );
+}
+
+function transmitEnvelope(envelope) {
+  if (nativePort && nativeConfirmed) {
+    try {
+      nativePort.postMessage(envelope);
+      return true;
+    } catch {
+      handleNativeDisconnect();
+      return false;
+    }
   }
+  if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {
+    try {
+      wsSocket.send(JSON.stringify(envelope));
+      return true;
+    } catch {
+      handleWsDisconnect();
+      return false;
+    }
+  }
+  return false;
+}
+
+function flushOutboundQueue() {
+  while (outboundQueue.length > 0 && isTransportReady()) {
+    const next = outboundQueue.shift();
+    if (!transmitEnvelope(next)) {
+      outboundQueue.unshift(next);
+      break;
+    }
+  }
+}
+
+function sendNative(type, tabId, windowId, payload) {
+  if (!bridgeEnabled) return;
+  const envelope = makeEnvelope(type, tabId, windowId, payload);
+  if (transmitEnvelope(envelope)) {
+    return;
+  }
+
+  if (outboundQueue.length >= MAX_QUEUE_SIZE) {
+    outboundQueue.shift();
+  }
+  outboundQueue.push(envelope);
+  connectBridge();
+}
+
+function publishInitialState() {
+  transmitEnvelope(makeEnvelope('browser_connected', null, null, {
+    extensionVersion: chrome.runtime.getManifest().version,
+    browserName: detectBrowserName(),
+  }));
+
+  for (const entry of mediaTabs.values()) {
+    if (entry.snapshot) {
+      transmitEnvelope(makeEnvelope('media_detected', entry.tabId, entry.windowId ?? null, {
+        ...entry.snapshot,
+        isAudible: entry.isAudible,
+        isActiveBrowserTab: entry.isActiveBrowserTab,
+      }));
+    }
+  }
+  flushOutboundQueue();
+  syncExistingMediaTabs();
+  ensureKeepalive();
+}
+
+function ensureKeepalive() {
+  if (keepaliveTimer) return;
+  keepaliveTimer = setInterval(() => {
+    if (!bridgeEnabled || !isTransportReady()) {
+      clearInterval(keepaliveTimer);
+      keepaliveTimer = null;
+      return;
+    }
+    if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {
+      try {
+        wsSocket.send(JSON.stringify({ version: 1, type: 'ping' }));
+      } catch {
+        handleWsDisconnect();
+      }
+    }
+  }, 20000);
 }
 
 function syncExistingMediaTabs() {
@@ -68,13 +161,34 @@ function syncExistingMediaTabs() {
   });
 }
 
+function connectBridge() {
+  if (!bridgeEnabled) return;
+  if (nativePort || (wsSocket && (wsSocket.readyState === WebSocket.OPEN || wsSocket.readyState === WebSocket.CONNECTING))) {
+    return;
+  }
+  if (!nativeFailed) {
+    connectNative();
+  } else {
+    connectWebSocket();
+  }
+}
+
 function connectNative() {
   if (!bridgeEnabled || nativePort) return;
   try {
+    nativeConfirmed = false;
     nativePort = chrome.runtime.connectNative(HOST_NAME);
-    reconnectAttempt = 0;
 
     nativePort.onMessage.addListener((msg) => {
+      if (!nativeConfirmed) {
+        nativeConfirmed = true;
+        if (nativeConfirmTimer) {
+          clearTimeout(nativeConfirmTimer);
+          nativeConfirmTimer = null;
+        }
+        reconnectAttempt = 0;
+        publishInitialState();
+      }
       handleNativeMessage(msg);
     });
 
@@ -84,37 +198,93 @@ function connectNative() {
       handleNativeDisconnect();
     });
 
-    sendNative('browser_connected', null, null, {
-      extensionVersion: chrome.runtime.getManifest().version,
-      browserName: detectBrowserName(),
-    });
-
-    // Re-publish any cached tabs and inject/query open tabs so multi-tab media syncs immediately.
-    for (const entry of mediaTabs.values()) {
-      if (entry.snapshot) {
-        sendNative('media_detected', entry.tabId, entry.windowId ?? null, {
-          ...entry.snapshot,
-          isAudible: entry.isAudible,
-          isActiveBrowserTab: entry.isActiveBrowserTab,
-        });
-      }
+    if (nativeConfirmTimer) {
+      clearTimeout(nativeConfirmTimer);
     }
-    syncExistingMediaTabs();
+    nativeConfirmTimer = setTimeout(() => {
+      nativeConfirmTimer = null;
+      if (nativePort && !nativeConfirmed) {
+        nativeConfirmed = true;
+        reconnectAttempt = 0;
+        publishInitialState();
+      }
+    }, 300);
+  } catch {
+    nativeFailed = true;
+    connectWebSocket();
+  }
+}
+
+function handleNativeDisconnect() {
+  if (nativeConfirmTimer) {
+    clearTimeout(nativeConfirmTimer);
+    nativeConfirmTimer = null;
+  }
+  const wasConfirmed = nativeConfirmed;
+  nativePort = null;
+  nativeConfirmed = false;
+
+  if (!wasConfirmed) {
+    // Native host missing or blocked (e.g. MSIX/Store install): fall back immediately to loopback WebSocket bridge.
+    nativeFailed = true;
+    connectWebSocket();
+    return;
+  }
+  scheduleReconnect();
+}
+
+function connectWebSocket() {
+  if (!bridgeEnabled) return;
+  if (wsSocket && (wsSocket.readyState === WebSocket.OPEN || wsSocket.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+
+  try {
+    const socket = new WebSocket(WS_URL);
+    wsSocket = socket;
+
+    socket.onopen = () => {
+      if (wsSocket !== socket) return;
+      reconnectAttempt = 0;
+      publishInitialState();
+    };
+
+    socket.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(evt.data);
+        handleNativeMessage(msg);
+      } catch {
+        // Ignore malformed server frames
+      }
+    };
+
+    socket.onerror = () => {
+      // Handled cleanly by onclose
+    };
+
+    socket.onclose = () => {
+      if (wsSocket === socket) {
+        handleWsDisconnect();
+      }
+    };
   } catch {
     scheduleReconnect();
   }
 }
 
-function handleNativeDisconnect() {
-  nativePort = null;
+function handleWsDisconnect() {
+  wsSocket = null;
   scheduleReconnect();
 }
 
 function scheduleReconnect() {
-  if (!bridgeEnabled) return;
+  if (!bridgeEnabled || reconnectTimer) return;
   const delayMs = Math.min(15000, 1000 * Math.pow(2, reconnectAttempt));
   reconnectAttempt = Math.min(reconnectAttempt + 1, 5);
-  setTimeout(connectNative, delayMs);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectBridge();
+  }, delayMs);
 }
 
 function selectPrimaryTabId() {
@@ -199,7 +369,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'doom_popup_status') {
     const current = activeMediaTabId ? mediaTabs.get(activeMediaTabId) : null;
     sendResponse({
-      connected: Boolean(nativePort),
+      connected: isTransportReady(),
       enabled: bridgeEnabled,
       activeTab: current?.snapshot ?? null,
       tabCount: mediaTabs.size,
@@ -210,12 +380,31 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'doom_popup_toggle') {
     bridgeEnabled = Boolean(msg.enabled);
     chrome.storage.local.set({ bridgeEnabled });
-    if (!bridgeEnabled && nativePort) {
-      sendNative('browser_disconnected', null, null, { reason: 'disabled_by_user' });
-      nativePort.disconnect();
-      nativePort = null;
+    if (!bridgeEnabled) {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (nativePort) {
+        try {
+          nativePort.postMessage(makeEnvelope('browser_disconnected', null, null, { reason: 'disabled_by_user' }));
+          nativePort.disconnect();
+        } catch { }
+        nativePort = null;
+        nativeConfirmed = false;
+      }
+      if (wsSocket) {
+        try {
+          if (wsSocket.readyState === WebSocket.OPEN) {
+            wsSocket.send(JSON.stringify(makeEnvelope('browser_disconnected', null, null, { reason: 'disabled_by_user' })));
+          }
+          wsSocket.close(1000, 'disabled_by_user');
+        } catch { }
+        wsSocket = null;
+      }
     } else if (bridgeEnabled) {
-      connectNative();
+      nativeFailed = false;
+      connectBridge();
     }
     sendResponse({ ok: true, enabled: bridgeEnabled });
     return true;
@@ -294,8 +483,20 @@ chrome.tabs.onActivated.addListener((activeInfo) => {
   evaluateActiveTabSwitch();
 });
 
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (!bridgeEnabled || changeInfo.audible !== true || mediaTabs.has(tabId)) return;
+  if (!tab?.url || (!tab.url.startsWith('http://') && !tab.url.startsWith('https://'))) return;
+  chrome.tabs.sendMessage(tabId, { type: 'doom_request_snapshot' }).catch(async () => {
+    try {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+      await chrome.tabs.sendMessage(tabId, { type: 'doom_request_snapshot' });
+    } catch { }
+  });
+});
+
 chrome.runtime.onInstalled.addListener(() => {
   if (bridgeEnabled) {
+    connectBridge();
     syncExistingMediaTabs();
   }
 });
@@ -304,7 +505,7 @@ chrome.storage.local.get(['bridgeEnabled'], (res) => {
   if (chrome.runtime.lastError) return;
   bridgeEnabled = res?.bridgeEnabled !== false;
   if (bridgeEnabled) {
-    connectNative();
+    connectBridge();
   }
 });
 

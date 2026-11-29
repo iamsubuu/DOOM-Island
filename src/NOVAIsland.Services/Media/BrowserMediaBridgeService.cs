@@ -1,5 +1,8 @@
 using System.Collections.Concurrent;
 using System.IO.Pipes;
+using System.Net;
+using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -15,30 +18,93 @@ using NOVAIsland.Core.Protocol;
 namespace NOVAIsland.Services.Media;
 
 /// <summary>
-/// Hosts a user-SID-restricted Named Pipe server receiving validated Native Messaging events
-/// from NOVAIsland.BrowserHost and dispatching commands back to active browser tabs.
+/// Hosts a user-SID-restricted Named Pipe server (for Native Messaging) and an origin-restricted
+/// loopback WebSocket server (for zero-config MSIX/Store &amp; portable extension connections),
+/// receiving validated media events and dispatching commands back to active browser tabs.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class BrowserMediaBridgeService : IBrowserMediaBridge, IAsyncDisposable
 {
+    private sealed class BridgeClientConnection : IAsyncDisposable
+    {
+        private readonly NamedPipeServerStream? _pipe;
+        private readonly WebSocket? _socket;
+        private readonly TcpClient? _tcpClient;
+        private readonly SemaphoreSlim _writeLock = new(1, 1);
+
+        public BridgeClientConnection(NamedPipeServerStream pipe) => _pipe = pipe;
+
+        public BridgeClientConnection(WebSocket socket, TcpClient tcpClient)
+        {
+            _socket = socket;
+            _tcpClient = tcpClient;
+        }
+
+        public bool IsConnected =>
+            _pipe?.IsConnected == true ||
+            _socket?.State == WebSocketState.Open;
+
+        public async Task SendAsync(string jsonLine, byte[] utf8JsonLineBytes, CancellationToken ct)
+        {
+            await _writeLock.WaitAsync(ct);
+            try
+            {
+                if (_pipe is { IsConnected: true })
+                {
+                    await _pipe.WriteAsync(utf8JsonLineBytes, ct);
+                    await _pipe.FlushAsync(ct);
+                }
+                else if (_socket is { State: WebSocketState.Open })
+                {
+                    var payload = Encoding.UTF8.GetBytes(jsonLine.TrimEnd('\n'));
+                    await _socket.SendAsync(payload, WebSocketMessageType.Text, endOfMessage: true, ct);
+                }
+            }
+            finally
+            {
+                _writeLock.Release();
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _writeLock.Dispose();
+            if (_pipe is not null)
+            {
+                await _pipe.DisposeAsync();
+            }
+            _socket?.Dispose();
+            _tcpClient?.Dispose();
+        }
+    }
+
     private readonly ConcurrentDictionary<int, BrowserMediaSession> _sessions = new();
-    private readonly ConcurrentDictionary<int, NamedPipeServerStream> _sessionOwners = new();
+    private readonly ConcurrentDictionary<int, BridgeClientConnection> _sessionOwners = new();
     private readonly ConcurrentDictionary<string, TaskCompletionSource<CommandResultInfo>> _pendingCommands = new();
-    private readonly List<NamedPipeServerStream> _connectedClients = [];
+    private readonly List<BridgeClientConnection> _connectedClients = [];
     private readonly Lock _clientsLock = new();
     private readonly string _pipeName;
+    private readonly int? _webSocketPort;
     private CancellationTokenSource? _cts;
     private Task? _acceptLoop;
+    private Task? _wsAcceptLoop;
     private int? _preferredTabId;
 
-    public BrowserMediaBridgeService() : this(null)
+    public BrowserMediaBridgeService() : this(null, AppConstants.BridgeWebSocketPort)
     {
     }
 
-    public BrowserMediaBridgeService(string? customPipeName)
+    public BrowserMediaBridgeService(string? customPipeName) : this(customPipeName, null)
+    {
+    }
+
+    public BrowserMediaBridgeService(string? customPipeName, int? webSocketPort)
     {
         _pipeName = string.IsNullOrWhiteSpace(customPipeName) ? GetCurrentUserPipeName() : customPipeName;
+        _webSocketPort = webSocketPort;
     }
+
+    public int? BoundWebSocketPort { get; private set; }
 
     public bool IsConnected { get; private set; }
     public string? ConnectedBrowserName { get; private set; }
@@ -93,6 +159,10 @@ public sealed class BrowserMediaBridgeService : IBrowserMediaBridge, IAsyncDispo
 
         _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _acceptLoop = Task.Run(() => AcceptClientsAsync(_cts.Token), _cts.Token);
+        if (_webSocketPort is int wsPort)
+        {
+            _wsAcceptLoop = Task.Run(() => AcceptWebSocketClientsAsync(wsPort, _cts.Token), _cts.Token);
+        }
         return Task.CompletedTask;
     }
 
@@ -136,10 +206,17 @@ public sealed class BrowserMediaBridgeService : IBrowserMediaBridge, IAsyncDispo
         var line = JsonSerializer.Serialize(env, NativeMessageTypes.JsonOptions) + "\n";
         var bytes = Encoding.UTF8.GetBytes(line);
 
-        List<NamedPipeServerStream> clientsSnapshot;
-        lock (_clientsLock)
+        List<BridgeClientConnection> clientsSnapshot;
+        if (_sessionOwners.TryGetValue(targetTabId, out var owner) && owner.IsConnected)
         {
-            clientsSnapshot = _connectedClients.Where(c => c.IsConnected).ToList();
+            clientsSnapshot = [owner];
+        }
+        else
+        {
+            lock (_clientsLock)
+            {
+                clientsSnapshot = _connectedClients.Where(c => c.IsConnected).ToList();
+            }
         }
 
         if (clientsSnapshot.Count == 0)
@@ -152,8 +229,7 @@ public sealed class BrowserMediaBridgeService : IBrowserMediaBridge, IAsyncDispo
         {
             try
             {
-                await client.WriteAsync(bytes, cancellationToken);
-                await client.FlushAsync(cancellationToken);
+                await client.SendAsync(line, bytes, cancellationToken);
             }
             catch
             {
@@ -177,7 +253,7 @@ public sealed class BrowserMediaBridgeService : IBrowserMediaBridge, IAsyncDispo
     public void ProcessIncomingEnvelope(NativeMessageEnvelope envelope) =>
         ProcessIncomingEnvelope(envelope, ownerClient: null);
 
-    private void ProcessIncomingEnvelope(NativeMessageEnvelope envelope, NamedPipeServerStream? ownerClient)
+    private void ProcessIncomingEnvelope(NativeMessageEnvelope envelope, BridgeClientConnection? ownerClient)
     {
         ArgumentNullException.ThrowIfNull(envelope);
 
@@ -284,6 +360,13 @@ public sealed class BrowserMediaBridgeService : IBrowserMediaBridge, IAsyncDispo
                 if (dto is not null)
                 {
                     _preferredTabId = dto.TabId;
+                    foreach (var s in _sessions.Values)
+                    {
+                        if (string.Equals(s.Browser, envelope.Browser, StringComparison.OrdinalIgnoreCase))
+                        {
+                            s.IsActiveBrowserTab = s.TabId == dto.TabId;
+                        }
+                    }
                     StateChanged?.Invoke(this, EventArgs.Empty);
                 }
                 break;
@@ -331,12 +414,13 @@ public sealed class BrowserMediaBridgeService : IBrowserMediaBridge, IAsyncDispo
 
                 await server.WaitForConnectionAsync(ct);
 
+                var conn = new BridgeClientConnection(server);
                 lock (_clientsLock)
                 {
-                    _connectedClients.Add(server);
+                    _connectedClients.Add(conn);
                 }
 
-                _ = HandleClientAsync(server, ct);
+                _ = HandlePipeClientAsync(server, conn, ct);
             }
             catch (OperationCanceledException)
             {
@@ -351,7 +435,158 @@ public sealed class BrowserMediaBridgeService : IBrowserMediaBridge, IAsyncDispo
         }
     }
 
-    private async Task HandleClientAsync(NamedPipeServerStream server, CancellationToken ct)
+    private async Task AcceptWebSocketClientsAsync(int port, CancellationToken ct)
+    {
+        TcpListener? listener = null;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                listener = new TcpListener(IPAddress.Loopback, port);
+                listener.Start();
+                BoundWebSocketPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+                while (!ct.IsCancellationRequested)
+                {
+                    var tcp = await listener.AcceptTcpClientAsync(ct);
+                    _ = HandleWebSocketClientAsync(tcp, ct);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch
+            {
+                listener?.Stop();
+                listener = null;
+                await Task.Delay(1000, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+        }
+
+        listener?.Stop();
+    }
+
+    private async Task HandleWebSocketClientAsync(TcpClient tcp, CancellationToken ct)
+    {
+        BridgeClientConnection? conn = null;
+        WebSocket? ws = null;
+        try
+        {
+            tcp.NoDelay = true;
+            var stream = tcp.GetStream();
+            using var headerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            headerCts.CancelAfter(TimeSpan.FromSeconds(5));
+
+            var headerBuf = new byte[16384];
+            var totalRead = 0;
+            var headerEnd = -1;
+            while (totalRead < headerBuf.Length)
+            {
+                var read = await stream.ReadAsync(headerBuf.AsMemory(totalRead, headerBuf.Length - totalRead), headerCts.Token);
+                if (read == 0)
+                {
+                    tcp.Dispose();
+                    return;
+                }
+                totalRead += read;
+                headerEnd = IndexOfHeaderEnd(headerBuf.AsSpan(0, totalRead));
+                if (headerEnd >= 0) break;
+            }
+
+            if (headerEnd < 0)
+            {
+                tcp.Dispose();
+                return;
+            }
+
+            var requestText = Encoding.ASCII.GetString(headerBuf, 0, headerEnd);
+            var headers = ParseHttpHeaders(requestText);
+            headers.TryGetValue("Upgrade", out var upgrade);
+            headers.TryGetValue("Sec-WebSocket-Key", out var wsKey);
+            headers.TryGetValue("Origin", out var origin);
+
+            if (!string.Equals(upgrade, "websocket", StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrWhiteSpace(wsKey) ||
+                !IsAllowedExtensionOrigin(origin))
+            {
+                var forbidden = Encoding.ASCII.GetBytes("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+                await stream.WriteAsync(forbidden, headerCts.Token);
+                tcp.Dispose();
+                return;
+            }
+
+            var accept = Convert.ToBase64String(
+                SHA1.HashData(Encoding.ASCII.GetBytes(wsKey.Trim() + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+            var response = Encoding.ASCII.GetBytes(
+                "HTTP/1.1 101 Switching Protocols\r\n" +
+                "Connection: Upgrade\r\n" +
+                "Upgrade: websocket\r\n" +
+                $"Sec-WebSocket-Accept: {accept}\r\n\r\n");
+            await stream.WriteAsync(response, headerCts.Token);
+            await stream.FlushAsync(headerCts.Token);
+
+            ws = WebSocket.CreateFromStream(stream, isServer: true, subProtocol: null, keepAliveInterval: TimeSpan.FromSeconds(25));
+            conn = new BridgeClientConnection(ws, tcp);
+            lock (_clientsLock)
+            {
+                _connectedClients.Add(conn);
+            }
+
+            var buffer = new byte[65536];
+            using var msgStream = new MemoryStream();
+            while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
+            {
+                msgStream.SetLength(0);
+                ValueWebSocketReceiveResult result;
+                do
+                {
+                    result = await ws.ReceiveAsync(buffer.AsMemory(), ct);
+                    if (result.MessageType == WebSocketMessageType.Close)
+                    {
+                        try { await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None); } catch { }
+                        return;
+                    }
+                    if (msgStream.Length + result.Count > NativeMessageTypes.MaxPayloadBytes)
+                    {
+                        return;
+                    }
+                    msgStream.Write(buffer, 0, result.Count);
+                }
+                while (!result.EndOfMessage);
+
+                if (result.MessageType != WebSocketMessageType.Text || msgStream.Length == 0)
+                {
+                    continue;
+                }
+
+                var env = JsonSerializer.Deserialize<NativeMessageEnvelope>(
+                    msgStream.GetBuffer().AsSpan(0, (int)msgStream.Length),
+                    NativeMessageTypes.JsonOptions);
+                if (env is null || string.IsNullOrWhiteSpace(env.Type) || string.Equals(env.Type, "ping", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                ProcessIncomingEnvelope(env, conn);
+            }
+        }
+        catch { }
+        finally
+        {
+            if (conn is not null)
+            {
+                await DisconnectClientAsync(conn);
+            }
+            else
+            {
+                ws?.Dispose();
+                tcp.Dispose();
+            }
+        }
+    }
+
+    private async Task HandlePipeClientAsync(NamedPipeServerStream server, BridgeClientConnection conn, CancellationToken ct)
     {
         try
         {
@@ -365,35 +600,40 @@ public sealed class BrowserMediaBridgeService : IBrowserMediaBridge, IAsyncDispo
                 var env = JsonSerializer.Deserialize<NativeMessageEnvelope>(line, NativeMessageTypes.JsonOptions);
                 if (env is not null && !string.IsNullOrWhiteSpace(env.Type))
                 {
-                    ProcessIncomingEnvelope(env, server);
+                    ProcessIncomingEnvelope(env, conn);
                 }
             }
         }
         catch { }
         finally
         {
-            var removedAny = RemoveSessionsOwnedBy(server);
-            lock (_clientsLock)
-            {
-                _connectedClients.Remove(server);
-                if (_connectedClients.Count == 0)
-                {
-                    IsConnected = false;
-                    _sessions.Clear();
-                    _sessionOwners.Clear();
-                    _preferredTabId = null;
-                    removedAny = true;
-                }
-            }
-            if (removedAny)
-            {
-                StateChanged?.Invoke(this, EventArgs.Empty);
-            }
-            server.Dispose();
+            await DisconnectClientAsync(conn);
         }
     }
 
-    private bool RemoveSessionsOwnedBy(NamedPipeServerStream ownerClient)
+    private async Task DisconnectClientAsync(BridgeClientConnection conn)
+    {
+        var removedAny = RemoveSessionsOwnedBy(conn);
+        lock (_clientsLock)
+        {
+            _connectedClients.Remove(conn);
+            if (_connectedClients.Count == 0)
+            {
+                IsConnected = false;
+                _sessions.Clear();
+                _sessionOwners.Clear();
+                _preferredTabId = null;
+                removedAny = true;
+            }
+        }
+        if (removedAny)
+        {
+            StateChanged?.Invoke(this, EventArgs.Empty);
+        }
+        await conn.DisposeAsync();
+    }
+
+    private bool RemoveSessionsOwnedBy(BridgeClientConnection ownerClient)
     {
         var removed = false;
         foreach (var kv in _sessionOwners.ToArray())
@@ -412,6 +652,42 @@ public sealed class BrowserMediaBridgeService : IBrowserMediaBridge, IAsyncDispo
             }
         }
         return removed;
+    }
+
+    private static int IndexOfHeaderEnd(ReadOnlySpan<byte> span)
+    {
+        for (var i = 0; i <= span.Length - 4; i++)
+        {
+            if (span[i] == '\r' && span[i + 1] == '\n' && span[i + 2] == '\r' && span[i + 3] == '\n')
+            {
+                return i + 4;
+            }
+        }
+        return -1;
+    }
+
+    private static Dictionary<string, string> ParseHttpHeaders(string requestText)
+    {
+        var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var lines = requestText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 1; i < lines.Length; i++)
+        {
+            var colon = lines[i].IndexOf(':');
+            if (colon <= 0) continue;
+            var name = lines[i][..colon].Trim();
+            var value = lines[i][(colon + 1)..].Trim();
+            dict[name] = value;
+        }
+        return dict;
+    }
+
+    private static bool IsAllowedExtensionOrigin(string? origin)
+    {
+        if (string.IsNullOrWhiteSpace(origin)) return false;
+        return origin.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase)
+            || origin.StartsWith("edge-extension://", StringComparison.OrdinalIgnoreCase)
+            || origin.StartsWith("extension://", StringComparison.OrdinalIgnoreCase)
+            || origin.StartsWith("moz-extension://", StringComparison.OrdinalIgnoreCase);
     }
 
     private static PipeSecurity BuildCurrentUserPipeSecurity()
@@ -439,10 +715,17 @@ public sealed class BrowserMediaBridgeService : IBrowserMediaBridge, IAsyncDispo
             await _cts.CancelAsync();
             _cts.Dispose();
         }
+
+        List<BridgeClientConnection> snapshot;
         lock (_clientsLock)
         {
-            foreach (var c in _connectedClients) c.Dispose();
+            snapshot = [.. _connectedClients];
             _connectedClients.Clear();
+        }
+
+        foreach (var c in snapshot)
+        {
+            await c.DisposeAsync();
         }
     }
 }

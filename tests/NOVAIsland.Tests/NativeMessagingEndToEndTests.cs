@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net.WebSockets;
+using System.Text;
 using System.Text.Json;
 using NOVAIsland.BrowserHost;
 using NOVAIsland.Core.Enums;
@@ -205,5 +207,127 @@ public sealed class NativeMessagingEndToEndTests
             try { proc.StandardInput.Close(); } catch { }
             if (!proc.HasExited) proc.Kill();
         }
+    }
+
+    [Fact]
+    public async Task WebSocketLoopbackBridge_ShouldSupportMultiTabSwitchingAndRejectNonExtensionOrigins()
+    {
+        var pipeName = $"DOOMIsland.WsTestPipe.{Guid.NewGuid():N}";
+        await using var bridge = new BrowserMediaBridgeService(pipeName, webSocketPort: 0);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await bridge.StartAsync(cts.Token);
+
+        while (bridge.BoundWebSocketPort is null)
+        {
+            await Task.Delay(25, cts.Token);
+        }
+
+        var port = bridge.BoundWebSocketPort.Value;
+        var wsUri = new Uri($"ws://127.0.0.1:{port}/doomisland");
+
+        // 1. Non-extension web origins must be rejected
+        using (var rejectedClient = new ClientWebSocket())
+        {
+            rejectedClient.Options.SetRequestHeader("Origin", "https://evil.example.com");
+            await Assert.ThrowsAnyAsync<Exception>(() => rejectedClient.ConnectAsync(wsUri, cts.Token));
+        }
+
+        // 2. Extension origin connects and registers 2 simultaneous playing tabs
+        using var client = new ClientWebSocket();
+        client.Options.SetRequestHeader("Origin", "chrome-extension://amplhmapoeandecddkchambamhafdcgp");
+        await client.ConnectAsync(wsUri, cts.Token);
+
+        var twoTabsTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bridge.StateChanged += (_, _) =>
+        {
+            if (bridge.ActiveSessions.Count == 2)
+            {
+                twoTabsTcs.TrySetResult();
+            }
+        };
+
+        async Task SendEnvelopeAsync(NativeMessageEnvelope env)
+        {
+            var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(env, NativeMessageTypes.JsonOptions));
+            await client.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, cts.Token);
+        }
+
+        await SendEnvelopeAsync(new NativeMessageEnvelope
+        {
+            Type = NativeMessageTypes.BrowserConnected,
+            Browser = "Google Chrome",
+            Payload = JsonSerializer.SerializeToElement(new BrowserConnectedPayload
+            {
+                ExtensionVersion = "2.5.4",
+                BrowserName = "Google Chrome"
+            }, NativeMessageTypes.JsonOptions)
+        });
+
+        await SendEnvelopeAsync(new NativeMessageEnvelope
+        {
+            Type = NativeMessageTypes.MediaDetected,
+            Browser = "Google Chrome",
+            TabId = 101,
+            WindowId = 1,
+            Payload = JsonSerializer.SerializeToElement(new MediaPayload
+            {
+                Origin = "https://www.youtube.com",
+                UrlHost = "www.youtube.com",
+                TabTitle = "Tab 1",
+                Title = "First Song",
+                Artist = "Artist A",
+                PlaybackState = "playing",
+                IsAudible = true,
+                IsActiveBrowserTab = true
+            }, NativeMessageTypes.JsonOptions)
+        });
+
+        await SendEnvelopeAsync(new NativeMessageEnvelope
+        {
+            Type = NativeMessageTypes.MediaDetected,
+            Browser = "Google Chrome",
+            TabId = 202,
+            WindowId = 1,
+            Payload = JsonSerializer.SerializeToElement(new MediaPayload
+            {
+                Origin = "https://music.youtube.com",
+                UrlHost = "music.youtube.com",
+                TabTitle = "Tab 2",
+                Title = "Second Song",
+                Artist = "Artist B",
+                PlaybackState = "playing",
+                IsAudible = true,
+                IsActiveBrowserTab = false
+            }, NativeMessageTypes.JsonOptions)
+        });
+
+        await twoTabsTcs.Task.WaitAsync(cts.Token);
+        Assert.True(bridge.SelectSession(202));
+        Assert.Equal(202, bridge.CurrentSession!.TabId);
+
+        // 3. Send command to Tab 202 over WebSocket and confirm CommandResult roundtrip
+        var cmdTask = bridge.SendCommandAsync(202, BrowserMediaAction.Toggle, cancellationToken: cts.Token);
+        var recvBuf = new byte[8192];
+        var recvRes = await client.ReceiveAsync(recvBuf, cts.Token);
+        var outbound = JsonSerializer.Deserialize<NativeMessageEnvelope>(recvBuf.AsSpan(0, recvRes.Count), NativeMessageTypes.JsonOptions)!;
+        var cmdPayload = outbound.Payload.Deserialize<MediaCommandPayload>(NativeMessageTypes.JsonOptions)!;
+        Assert.Equal(202, cmdPayload.TargetTabId);
+        Assert.Equal("toggle", cmdPayload.Action);
+
+        await SendEnvelopeAsync(new NativeMessageEnvelope
+        {
+            Type = NativeMessageTypes.CommandResult,
+            Browser = "Google Chrome",
+            TabId = 202,
+            Payload = JsonSerializer.SerializeToElement(new CommandResultPayload
+            {
+                CommandId = cmdPayload.CommandId,
+                Success = true,
+                Reason = "ok"
+            }, NativeMessageTypes.JsonOptions)
+        });
+
+        var result = await cmdTask;
+        Assert.True(result.Success);
     }
 }
