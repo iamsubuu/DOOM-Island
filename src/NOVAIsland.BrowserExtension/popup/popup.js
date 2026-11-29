@@ -33,4 +33,6 @@ toggle.addEventListener('change', () => {
 });
 
 refresh();
+const pollTimer = setInterval(refresh, 800);
+window.addEventListener('unload', () => clearInterval(pollTimer));
 

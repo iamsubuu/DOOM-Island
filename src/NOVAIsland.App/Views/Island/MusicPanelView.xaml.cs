@@ -20,6 +20,9 @@ public sealed partial class MusicPanelView : UserControl
     private bool _updatingUi;
     private string? _lastArtworkUri;
     private DateTime _lastCalendarDate = DateTime.MinValue;
+    private readonly List<TabChipEntry> _tabChips = [];
+
+    private sealed record TabChipEntry(int TabId, Button Button, FontIcon Icon, TextBlock Text);
 
     public MusicPanelView()
     {
@@ -210,7 +213,6 @@ public sealed partial class MusicPanelView : UserControl
     private void RebuildTabsStrip()
     {
         if (_music is null) return;
-        BrowserTabsStrip.Children.Clear();
         var tabsSnapshot = _music.BrowserTabs.ToList();
         BrowserTabsRow.Visibility = tabsSnapshot.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -218,8 +220,59 @@ public sealed partial class MusicPanelView : UserControl
             ? b
             : new SolidColorBrush(Colors.White);
 
-        foreach (var tab in tabsSnapshot)
+        var sameOrder = _tabChips.Count == tabsSnapshot.Count &&
+                        _tabChips.Zip(tabsSnapshot).All(p => p.First.TabId == p.Second.TabId);
+
+        if (!sameOrder)
         {
+            BrowserTabsStrip.Children.Clear();
+            _tabChips.Clear();
+
+            foreach (var tab in tabsSnapshot)
+            {
+                var icon = new FontIcon
+                {
+                    FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                    FontSize = 9,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                var text = new TextBlock
+                {
+                    MaxWidth = 185,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+                row.Children.Add(icon);
+                row.Children.Add(text);
+
+                var targetTabId = tab.TabId;
+                var btn = new Button
+                {
+                    Content = row,
+                    Padding = new Thickness(9, 4, 9, 4),
+                    CornerRadius = new CornerRadius(7),
+                    FontSize = 11,
+                    BorderThickness = new Thickness(1)
+                };
+                btn.Click += (_, _) => _music.SelectSession(targetTabId);
+                btn.DoubleTapped += async (_, e) =>
+                {
+                    e.Handled = true;
+                    _music.SelectSession(targetTabId);
+                    await _music.FocusSourceTabAsync();
+                };
+
+                _tabChips.Add(new TabChipEntry(targetTabId, btn, icon, text));
+                BrowserTabsStrip.Children.Add(btn);
+            }
+        }
+
+        // Update chip text, icon, and active highlight in-place so buttons are never destroyed mid-click.
+        for (var i = 0; i < tabsSnapshot.Count; i++)
+        {
+            var tab = tabsSnapshot[i];
+            var chip = _tabChips[i];
             var active = _music.CurrentSession?.TabId == tab.TabId;
             var isPlaying = tab.PlaybackState == BrowserPlaybackState.Playing;
             var rawTitle = !string.IsNullOrWhiteSpace(tab.Title) ? tab.Title : tab.TabTitle;
@@ -229,44 +282,14 @@ public sealed partial class MusicPanelView : UserControl
                 ? sourceLabel
                 : $"{label} · {ShortSourceName(sourceLabel)}";
 
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
-            row.Children.Add(new FontIcon
-            {
-                FontFamily = new FontFamily("Segoe MDL2 Assets"),
-                Glyph = isPlaying ? "\uE768" : "\uE769",
-                FontSize = 9,
-                Foreground = active ? accentBrush : new SolidColorBrush(Color.FromArgb(255, 161, 161, 170)),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            row.Children.Add(new TextBlock
-            {
-                Text = chipText,
-                MaxWidth = 185,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                VerticalAlignment = VerticalAlignment.Center
-            });
-
-            var targetTabId = tab.TabId;
-            var btn = new Button
-            {
-                Content = row,
-                Padding = new Thickness(9, 4, 9, 4),
-                CornerRadius = new CornerRadius(7),
-                FontSize = 11,
-                FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
-                BorderThickness = new Thickness(1),
-                BorderBrush = active ? accentBrush : new SolidColorBrush(Color.FromArgb(24, 255, 255, 255)),
-                Background = new SolidColorBrush(active ? Color.FromArgb(44, 255, 255, 255) : Color.FromArgb(14, 255, 255, 255)),
-                Foreground = new SolidColorBrush(active ? Colors.White : Color.FromArgb(255, 196, 196, 206))
-            };
-            ToolTipService.SetToolTip(btn, $"{label} ({sourceLabel}) — Click to control · Double-click to focus");
-            btn.Click += (_, _) => _music.SelectSession(targetTabId);
-            btn.DoubleTapped += async (_, _) =>
-            {
-                _music.SelectSession(targetTabId);
-                await _music.FocusSourceTabAsync();
-            };
-            BrowserTabsStrip.Children.Add(btn);
+            chip.Icon.Glyph = isPlaying ? "\uE768" : "\uE769";
+            chip.Icon.Foreground = active ? accentBrush : new SolidColorBrush(Color.FromArgb(255, 161, 161, 170));
+            chip.Text.Text = chipText;
+            chip.Button.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+            chip.Button.BorderBrush = active ? accentBrush : new SolidColorBrush(Color.FromArgb(24, 255, 255, 255));
+            chip.Button.Background = new SolidColorBrush(active ? Color.FromArgb(44, 255, 255, 255) : Color.FromArgb(14, 255, 255, 255));
+            chip.Button.Foreground = new SolidColorBrush(active ? Colors.White : Color.FromArgb(255, 196, 196, 206));
+            ToolTipService.SetToolTip(chip.Button, $"{label} ({sourceLabel}) — Click to control · Double-click to focus");
         }
     }
 

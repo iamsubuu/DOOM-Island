@@ -3,6 +3,7 @@ using NOVAIsland.Core.Configuration;
 using NOVAIsland.Core.Enums;
 using NOVAIsland.Core.Models;
 using NOVAIsland.Core.Protocol;
+using NOVAIsland.Core.ViewModels;
 using NOVAIsland.Infrastructure.Persistence;
 using NOVAIsland.Infrastructure.Platform;
 using NOVAIsland.Services.Media;
@@ -156,6 +157,106 @@ public sealed class CompositeBrowserMediaBridgeTests
             });
             Assert.Single(composite.ActiveSessions);
             Assert.Equal(101, composite.CurrentSession!.TabId);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task MusicViewModel_DoesNotRebuildTabsOnPositionTickAndSwitchesOnSingleSelect()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"doom_vm_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var settings = new BrowserIntegrationSettings { Enabled = true };
+            var db = new SqliteDbContext(Path.Combine(tempDir, "test.db"));
+            await using var extBridge = new BrowserMediaBridgeService();
+            await using var composite = new CompositeBrowserMediaBridge(extBridge, db, () => settings);
+            var vm = new MusicViewModel(composite);
+
+            extBridge.ProcessIncomingEnvelope(new NativeMessageEnvelope
+            {
+                Type = NativeMessageTypes.MediaDetected,
+                Browser = "Google Chrome",
+                TabId = 11,
+                Payload = JsonSerializer.SerializeToElement(new MediaPayload
+                {
+                    Origin = "https://open.spotify.com",
+                    UrlHost = "open.spotify.com",
+                    TabTitle = "Spotify",
+                    Title = "Song One",
+                    Artist = "Artist 1",
+                    DurationSeconds = 194,
+                    PositionSeconds = 10,
+                    PlaybackState = "playing",
+                    IsAudible = true,
+                    IsActiveBrowserTab = true
+                }, NativeMessageTypes.JsonOptions)
+            });
+
+            extBridge.ProcessIncomingEnvelope(new NativeMessageEnvelope
+            {
+                Type = NativeMessageTypes.MediaDetected,
+                Browser = "Google Chrome",
+                TabId = 22,
+                Payload = JsonSerializer.SerializeToElement(new MediaPayload
+                {
+                    Origin = "https://www.youtube.com",
+                    UrlHost = "www.youtube.com",
+                    TabTitle = "YouTube",
+                    Title = "Song Two",
+                    Artist = "Artist 2",
+                    DurationSeconds = 240,
+                    PositionSeconds = 5,
+                    PlaybackState = "playing",
+                    IsAudible = true,
+                    IsActiveBrowserTab = false
+                }, NativeMessageTypes.JsonOptions)
+            });
+
+            Assert.Equal(2, vm.BrowserTabs.Count);
+            Assert.Equal(11, vm.CurrentSession!.TabId);
+
+            var tabCollectionEvents = 0;
+            var currentSessionChanges = 0;
+            vm.BrowserTabs.CollectionChanged += (_, _) => tabCollectionEvents++;
+            vm.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(MusicViewModel.CurrentSession))
+                {
+                    currentSessionChanges++;
+                }
+            };
+
+            // Position tick should update LivePositionSeconds WITHOUT tearing down BrowserTabs or CurrentSession
+            extBridge.ProcessIncomingEnvelope(new NativeMessageEnvelope
+            {
+                Type = NativeMessageTypes.PlaybackPositionUpdated,
+                Browser = "Google Chrome",
+                TabId = 11,
+                Payload = JsonSerializer.SerializeToElement(new PlaybackPositionPayload
+                {
+                    PositionSeconds = 11.5,
+                    DurationSeconds = 194,
+                    PlaybackRate = 1.0
+                }, NativeMessageTypes.JsonOptions)
+            });
+
+            Assert.Equal(0, tabCollectionEvents);
+            Assert.Equal(0, currentSessionChanges);
+            Assert.Equal(11.5, vm.LivePositionSeconds);
+
+            // Single SelectSession call switches CurrentSession immediately
+            vm.SelectSession(22);
+            Assert.Equal(22, vm.CurrentSession!.TabId);
+            Assert.Equal("Song Two", vm.CurrentSession.Title);
+            Assert.Equal(1, currentSessionChanges);
         }
         finally
         {

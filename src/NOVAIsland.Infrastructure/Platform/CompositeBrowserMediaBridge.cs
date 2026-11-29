@@ -118,7 +118,32 @@ public sealed class CompositeBrowserMediaBridge : IBrowserMediaBridge, IAsyncDis
 
             var extSessions = _extensionBridge.ActiveSessions;
             var combined = new List<BrowserMediaSession>(extSessions.Count + _smtcSessions.Count);
-            combined.AddRange(extSessions);
+
+            // Enrich extension sessions with matching browser SMTC timeline/seek when DOM player hides DRM media duration (e.g. Spotify Web).
+            foreach (var ext in extSessions)
+            {
+                var extKey = NormalizeBrowserKey(ext.Browser);
+                var matchingSmtc = _smtcSessions.Values
+                    .FirstOrDefault(s =>
+                        string.Equals(NormalizeBrowserKey(s.Identity.DisplayName), extKey, StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(ext.Title) &&
+                        string.Equals(s.Model.Title, ext.Title, StringComparison.OrdinalIgnoreCase));
+
+                if (matchingSmtc is not null && matchingSmtc.Model.DurationSeconds > 0 &&
+                    (ext.DurationSeconds <= 0 || ext.Origin.Contains("spotify.com", StringComparison.OrdinalIgnoreCase)))
+                {
+                    ext.DurationSeconds = matchingSmtc.Model.DurationSeconds;
+                    ext.PositionSeconds = matchingSmtc.Model.PositionSeconds;
+                    ext.CanSeek = ext.CanSeek || matchingSmtc.Model.CanSeek;
+                    ext.CanNext = ext.CanNext || matchingSmtc.Model.CanNext;
+                    ext.CanPrevious = ext.CanPrevious || matchingSmtc.Model.CanPrevious;
+                    if (string.IsNullOrWhiteSpace(ext.ArtworkUrl))
+                    {
+                        ext.ArtworkUrl = matchingSmtc.Model.ArtworkUrl;
+                    }
+                }
+                combined.Add(ext);
+            }
 
             foreach (var smtc in _smtcSessions.Values)
             {
@@ -176,7 +201,7 @@ public sealed class CompositeBrowserMediaBridge : IBrowserMediaBridge, IAsyncDis
             var extCurrent = _extensionBridge.CurrentSession;
             if (extCurrent is not null && extCurrent.PlaybackState == BrowserPlaybackState.Playing)
             {
-                return extCurrent;
+                return sessions.FirstOrDefault(s => s.TabId == extCurrent.TabId) ?? extCurrent;
             }
 
             return sessions.FirstOrDefault() ?? extCurrent;
@@ -246,7 +271,30 @@ public sealed class CompositeBrowserMediaBridge : IBrowserMediaBridge, IAsyncDis
     {
         if (targetTabId >= 0)
         {
-            return await _extensionBridge.SendCommandAsync(targetTabId, action, seekSeconds, cancellationToken);
+            var extRes = await _extensionBridge.SendCommandAsync(targetTabId, action, seekSeconds, cancellationToken);
+            if (!extRes.Success && action == BrowserMediaAction.Seek)
+            {
+                var extSession = _extensionBridge.ActiveSessions.FirstOrDefault(s => s.TabId == targetTabId);
+                if (extSession is not null)
+                {
+                    var extKey = NormalizeBrowserKey(extSession.Browser);
+                    var smtcFallback = _smtcSessions.Values.FirstOrDefault(s =>
+                        string.Equals(NormalizeBrowserKey(s.Identity.DisplayName), extKey, StringComparison.OrdinalIgnoreCase) &&
+                        s.Model.CanSeek);
+                    if (smtcFallback is not null)
+                    {
+                        var ok = await smtcFallback.SmtcSession.TryChangePlaybackPositionAsync(
+                            TimeSpan.FromSeconds(Math.Max(0, seekSeconds ?? 0)).Ticks);
+                        if (ok)
+                        {
+                            await RefreshSingleSessionAsync(smtcFallback.SmtcSession);
+                            RaiseStateChanged();
+                            return new CommandResultInfo(true, "ok");
+                        }
+                    }
+                }
+            }
+            return extRes;
         }
 
         var tracked = _smtcSessions.Values.FirstOrDefault(s => s.Model.TabId == targetTabId);

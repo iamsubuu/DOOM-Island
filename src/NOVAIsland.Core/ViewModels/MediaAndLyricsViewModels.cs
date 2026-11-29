@@ -85,15 +85,42 @@ public sealed partial class MusicViewModel : ObservableObject
             IsBrowserConnected = connected;
             ConnectedBrowserName = browserName;
 
-            BrowserTabs.Clear();
-            foreach (var session in sessions)
+            var listChanged = BrowserTabs.Count != sessions.Count ||
+                              BrowserTabs.Zip(sessions).Any(pair =>
+                                  pair.First.TabId != pair.Second.TabId ||
+                                  pair.First.PlaybackState != pair.Second.PlaybackState ||
+                                  !string.Equals(pair.First.Title, pair.Second.Title, StringComparison.Ordinal) ||
+                                  !string.Equals(pair.First.Browser, pair.Second.Browser, StringComparison.Ordinal));
+
+            if (listChanged)
             {
-                BrowserTabs.Add(session);
+                BrowserTabs.Clear();
+                foreach (var session in sessions)
+                {
+                    BrowserTabs.Add(session);
+                }
             }
 
-            CurrentSession = current;
-            LivePositionSeconds = current?.PositionSeconds ?? 0;
-            _lastClockTicks = Stopwatch.GetTimestamp();
+            var sameActiveMetadata = CurrentSession is not null &&
+                                     current is not null &&
+                                     CurrentSession.TabId == current.TabId &&
+                                     CurrentSession.PlaybackState == current.PlaybackState &&
+                                     string.Equals(CurrentSession.Title, current.Title, StringComparison.Ordinal) &&
+                                     string.Equals(CurrentSession.Artist, current.Artist, StringComparison.Ordinal) &&
+                                     string.Equals(CurrentSession.ArtworkUrl, current.ArtworkUrl, StringComparison.Ordinal) &&
+                                     Math.Abs(CurrentSession.DurationSeconds - current.DurationSeconds) < 0.5;
+
+            if (sameActiveMetadata)
+            {
+                LivePositionSeconds = current!.PositionSeconds;
+                _lastClockTicks = Stopwatch.GetTimestamp();
+            }
+            else
+            {
+                CurrentSession = current;
+                LivePositionSeconds = current?.PositionSeconds ?? 0;
+                _lastClockTicks = Stopwatch.GetTimestamp();
+            }
 
             var nextTrackKey = LyricsViewModel.BuildTrackKey(current);
             if (!string.Equals(prevTrackKey, nextTrackKey, StringComparison.Ordinal))

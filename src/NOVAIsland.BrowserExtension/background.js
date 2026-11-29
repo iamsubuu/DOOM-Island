@@ -138,7 +138,9 @@ function ensureKeepalive() {
   }, 20000);
 }
 
-function syncExistingMediaTabs() {
+let resyncTimer = null;
+
+function syncExistingMediaTabs(scheduleFollowUp = true) {
   chrome.tabs.query({}, async (tabs) => {
     if (chrome.runtime.lastError || !Array.isArray(tabs)) return;
     for (const tab of tabs) {
@@ -148,7 +150,7 @@ function syncExistingMediaTabs() {
       try {
         await chrome.tabs.sendMessage(tab.id, { type: 'doom_request_snapshot' });
       } catch {
-        // Tab was open before extension install/reload: inject content.js then request snapshot.
+        // Tab was open before extension install/reload or still restoring: inject content.js then request snapshot.
         try {
           await chrome.scripting.executeScript({
             target: { tabId: tab.id },
@@ -161,6 +163,16 @@ function syncExistingMediaTabs() {
       }
     }
   });
+
+  if (scheduleFollowUp && !resyncTimer) {
+    // Restored SPAs like Spotify Web mount MediaSession 1-3s after Chrome startup.
+    resyncTimer = setTimeout(() => {
+      resyncTimer = null;
+      if (bridgeEnabled) {
+        syncExistingMediaTabs(false);
+      }
+    }, 2500);
+  }
 }
 
 async function probeWebSocketHealth() {
@@ -173,25 +185,28 @@ async function probeWebSocketHealth() {
 }
 
 async function connectBridge() {
-  if (!bridgeEnabled || connecting) return;
-  if (nativePort || (wsSocket && (wsSocket.readyState === WebSocket.OPEN || wsSocket.readyState === WebSocket.CONNECTING))) {
-    return;
+  if (!bridgeEnabled || connecting) return false;
+  if ((nativePort && nativeConfirmed) || (wsSocket && wsSocket.readyState === WebSocket.OPEN)) {
+    return true;
+  }
+  if (nativePort || (wsSocket && wsSocket.readyState === WebSocket.CONNECTING)) {
+    return false;
   }
 
   connecting = true;
   try {
     // Prefer loopback WebSocket whenever the desktop app is listening (avoids missing native host errors in MSIX/Store).
     if (await probeWebSocketHealth()) {
-      connectWebSocket();
-      return;
+      return await connectWebSocket();
     }
 
     if (!nativeFailed) {
       connectNative();
-      return;
+      return false;
     }
 
     scheduleReconnect();
+    return false;
   } finally {
     connecting = false;
   }
@@ -258,42 +273,61 @@ function handleNativeDisconnect() {
 }
 
 function connectWebSocket() {
-  if (!bridgeEnabled) return;
-  if (wsSocket && (wsSocket.readyState === WebSocket.OPEN || wsSocket.readyState === WebSocket.CONNECTING)) {
-    return;
+  if (!bridgeEnabled) return Promise.resolve(false);
+  if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {
+    return Promise.resolve(true);
+  }
+  if (wsSocket && wsSocket.readyState === WebSocket.CONNECTING) {
+    return Promise.resolve(false);
   }
 
-  try {
-    const socket = new WebSocket(WS_URL);
-    wsSocket = socket;
-
-    socket.onopen = () => {
-      if (wsSocket !== socket) return;
-      reconnectAttempt = 0;
-      publishInitialState();
-    };
-
-    socket.onmessage = (evt) => {
-      try {
-        const msg = JSON.parse(evt.data);
-        handleNativeMessage(msg);
-      } catch {
-        // Ignore malformed server frames
+  return new Promise((resolve) => {
+    let settled = false;
+    const settle = (ok) => {
+      if (!settled) {
+        settled = true;
+        resolve(ok);
       }
     };
 
-    socket.onerror = () => {
-      // Handled cleanly by onclose
-    };
+    try {
+      const socket = new WebSocket(WS_URL);
+      wsSocket = socket;
 
-    socket.onclose = () => {
-      if (wsSocket === socket) {
-        handleWsDisconnect();
-      }
-    };
-  } catch {
-    scheduleReconnect();
-  }
+      socket.onopen = () => {
+        if (wsSocket !== socket) {
+          settle(false);
+          return;
+        }
+        reconnectAttempt = 0;
+        publishInitialState();
+        settle(true);
+      };
+
+      socket.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(evt.data);
+          handleNativeMessage(msg);
+        } catch {
+          // Ignore malformed server frames
+        }
+      };
+
+      socket.onerror = () => {
+        settle(false);
+      };
+
+      socket.onclose = () => {
+        settle(false);
+        if (wsSocket === socket) {
+          handleWsDisconnect();
+        }
+      };
+    } catch {
+      scheduleReconnect();
+      settle(false);
+    }
+  });
 }
 
 function handleWsDisconnect() {
@@ -409,28 +443,46 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
       }
+      if (keepaliveTimer) {
+        clearInterval(keepaliveTimer);
+        keepaliveTimer = null;
+      }
       if (nativePort) {
         try {
-          nativePort.postMessage(makeEnvelope('browser_disconnected', null, null, { reason: 'disabled_by_user' }));
+          nativePort.postMessage(makeEnvelope('browser_disconnected', 0, 0, { reason: 'disabled_by_user' }));
           nativePort.disconnect();
         } catch { }
         nativePort = null;
         nativeConfirmed = false;
       }
       if (wsSocket) {
-        try {
-          if (wsSocket.readyState === WebSocket.OPEN) {
-            wsSocket.send(JSON.stringify(makeEnvelope('browser_disconnected', null, null, { reason: 'disabled_by_user' })));
-          }
-          wsSocket.close(1000, 'disabled_by_user');
-        } catch { }
+        const oldSocket = wsSocket;
         wsSocket = null;
+        try {
+          if (oldSocket.readyState === WebSocket.OPEN) {
+            oldSocket.send(JSON.stringify(makeEnvelope('browser_disconnected', 0, 0, { reason: 'disabled_by_user' })));
+          }
+          oldSocket.close(1000, 'disabled_by_user');
+        } catch { }
       }
-    } else if (bridgeEnabled) {
-      nativeFailed = false;
-      connectBridge();
+      sendResponse({ ok: true, enabled: bridgeEnabled, connected: false });
+      return true;
     }
-    sendResponse({ ok: true, enabled: bridgeEnabled });
+
+    nativeFailed = false;
+    reconnectAttempt = 0;
+    connecting = false;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    connectBridge()
+      .then(() => {
+        sendResponse({ ok: true, enabled: bridgeEnabled, connected: isTransportReady() });
+      })
+      .catch(() => {
+        sendResponse({ ok: true, enabled: bridgeEnabled, connected: isTransportReady() });
+      });
     return true;
   }
 
@@ -508,7 +560,8 @@ chrome.tabs.onActivated.addListener((activeInfo) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (!bridgeEnabled || changeInfo.audible !== true || mediaTabs.has(tabId)) return;
+  if (!bridgeEnabled || mediaTabs.has(tabId)) return;
+  if (changeInfo.audible !== true && changeInfo.status !== 'complete' && !changeInfo.title) return;
   if (!tab?.url || (!tab.url.startsWith('http://') && !tab.url.startsWith('https://'))) return;
   chrome.tabs.sendMessage(tabId, { type: 'doom_request_snapshot' }).catch(async () => {
     try {

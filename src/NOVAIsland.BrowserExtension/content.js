@@ -12,16 +12,78 @@
   let lastPositionTick = 0;
   let trackedElement = null;
 
+  function isIgnoredCanvasOrMutedElement(el) {
+    if (!el) return true;
+    const host = location.hostname.toLowerCase();
+    // Spotify Web renders 6-8s muted looping Canvas <video> clips; never use them as the song timeline.
+    if (host.includes('spotify.com') && el.tagName === 'VIDEO') {
+      return true;
+    }
+    if (el.muted && (el.loop || (Number.isFinite(el.duration) && el.duration > 0 && el.duration < 20))) {
+      return true;
+    }
+    return false;
+  }
+
   function findPrimaryMediaElement() {
-    const elements = Array.from(document.querySelectorAll('video, audio'));
+    const elements = Array.from(document.querySelectorAll('video, audio'))
+      .filter((el) => !isIgnoredCanvasOrMutedElement(el));
     if (elements.length === 0) return null;
 
-    // Prefer actively playing element with audio/duration, then largest/most recent
+    // Prefer actively playing unmuted element with audio/duration, then largest/most recent
+    const playingUnmuted = elements.find((el) => !el.paused && !el.ended && !el.muted && el.readyState >= 2);
+    if (playingUnmuted) return playingUnmuted;
+
     const playing = elements.find((el) => !el.paused && !el.ended && el.readyState >= 2);
     if (playing) return playing;
 
-    const withDuration = elements.find((el) => Number.isFinite(el.duration) && el.duration > 3);
-    return withDuration || elements[0];
+    const withDuration = elements.find((el) => !el.muted && Number.isFinite(el.duration) && el.duration > 3);
+    if (withDuration) return withDuration;
+
+    return elements.find((el) => Number.isFinite(el.duration) && el.duration > 3) || elements[0];
+  }
+
+  function parseClockTime(raw) {
+    if (!raw) return 0;
+    const parts = raw.trim().split(':').map((p) => parseInt(p, 10));
+    if (parts.some((n) => !Number.isFinite(n) || n < 0)) return 0;
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return 0;
+  }
+
+  function readSpotifyDomState() {
+    if (!location.hostname.toLowerCase().includes('spotify.com')) return null;
+
+    const posText = document.querySelector('[data-testid="playback-position"]')?.textContent || '';
+    const durText = document.querySelector('[data-testid="playback-duration"]')?.textContent || '';
+    const positionSeconds = parseClockTime(posText);
+    const durationSeconds = parseClockTime(durText);
+
+    const playPauseBtn = document.querySelector('[data-testid="control-button-playpause"]');
+    const aria = (playPauseBtn?.getAttribute('aria-label') || '').toLowerCase();
+    let playbackState = 'none';
+    if (aria.includes('pause')) playbackState = 'playing';
+    else if (aria.includes('play')) playbackState = 'paused';
+
+    const title = (
+      document.querySelector('[data-testid="context-item-info-title"]')?.textContent || ''
+    ).trim();
+    const artist = (
+      document.querySelector('[data-testid="context-item-info-subtitles"]')?.textContent || ''
+    ).trim();
+    const artworkUrl =
+      document.querySelector('[data-testid="cover-art-image"]')?.getAttribute('src') || '';
+
+    return {
+      title,
+      artist,
+      artworkUrl,
+      positionSeconds,
+      durationSeconds,
+      playbackState,
+      hasPlayerUi: Boolean(playPauseBtn || title || durationSeconds > 0),
+    };
   }
 
   function cleanTitle(rawTitle) {
@@ -74,13 +136,14 @@
 
     const ms = navigator.mediaSession;
     const msMeta = ms?.metadata;
+    const spotifyDom = readSpotifyDomState();
     const fallback = extractSiteFallbackMetadata();
 
-    const title = (msMeta?.title || fallback.title || '').trim();
-    const artist = (msMeta?.artist || fallback.artist || location.hostname).trim();
+    const title = (msMeta?.title || spotifyDom?.title || fallback.title || '').trim();
+    const artist = (msMeta?.artist || spotifyDom?.artist || fallback.artist || location.hostname).trim();
     const album = (msMeta?.album || fallback.album || '').trim();
 
-    let artworkUrl = fallback.artworkUrl || null;
+    let artworkUrl = spotifyDom?.artworkUrl || fallback.artworkUrl || null;
     if (msMeta?.artwork && msMeta.artwork.length > 0) {
       // Pick highest-resolution artwork entry
       const sorted = [...msMeta.artwork].sort((a, b) => {
@@ -96,19 +159,30 @@
       playbackState = 'playing';
     } else if (ms?.playbackState === 'playing') {
       playbackState = 'playing';
+    } else if (spotifyDom && spotifyDom.playbackState !== 'none') {
+      playbackState = spotifyDom.playbackState;
     } else if (el && (el.currentTime > 0 || el.readyState >= 2) && !el.ended) {
       playbackState = 'paused';
     } else if (ms?.playbackState === 'paused') {
       playbackState = 'paused';
+    } else if (msMeta?.title) {
+      playbackState = 'paused';
     }
 
-    const durationSeconds = el && Number.isFinite(el.duration) ? el.duration : 0;
-    const positionSeconds = el && Number.isFinite(el.currentTime) ? el.currentTime : 0;
+    const elDur = el && Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+    const elPos = el && Number.isFinite(el.currentTime) ? el.currentTime : 0;
+    const durationSeconds = spotifyDom && spotifyDom.durationSeconds > 0
+      ? spotifyDom.durationSeconds
+      : elDur;
+    const positionSeconds = spotifyDom && spotifyDom.durationSeconds > 0
+      ? spotifyDom.positionSeconds
+      : elPos;
     const playbackRate = el && Number.isFinite(el.playbackRate) ? el.playbackRate : 1.0;
 
     // Detect if site registers MediaSession action handlers or HTMLMediaElement exists
-    const canPlayPause = Boolean(el) || playbackState !== 'none';
-    const canSeek = Boolean(el && Number.isFinite(el.duration) && el.duration > 0);
+    const hasDomMedia = Boolean(el) || Boolean(msMeta?.title) || Boolean(spotifyDom?.hasPlayerUi && title);
+    const canPlayPause = Boolean(el) || playbackState !== 'none' || Boolean(spotifyDom?.hasPlayerUi);
+    const canSeek = Boolean(elDur > 0) || Boolean(spotifyDom && spotifyDom.durationSeconds > 0);
     const hasNextButton = Boolean(
       document.querySelector('.ytp-next-button, .next-button, [data-testid="control-button-skip-forward"]')
     );
@@ -117,7 +191,7 @@
     );
 
     return {
-      hasMedia: Boolean(el) || (Boolean(msMeta?.title) && playbackState !== 'none'),
+      hasMedia: hasDomMedia,
       origin: location.origin,
       urlHost: location.hostname,
       tabTitle: document.title,
@@ -209,18 +283,36 @@
     try {
       switch (action) {
         case 'play':
-          if (!el) return { success: false, reason: 'no_media_element' };
-          el.play().catch(() => {});
-          return { success: true, reason: 'ok' };
+          if (el) {
+            el.play().catch(() => {});
+            return { success: true, reason: 'ok' };
+          }
+          {
+            const btn = document.querySelector('[data-testid="control-button-playpause"], .ytp-play-button, #play-pause-button');
+            if (btn) {
+              btn.click();
+              return { success: true, reason: 'ok' };
+            }
+          }
+          return { success: false, reason: 'no_media_element' };
 
         case 'pause':
-          if (!el) return { success: false, reason: 'no_media_element' };
-          el.pause();
-          return { success: true, reason: 'ok' };
+          if (el) {
+            el.pause();
+            return { success: true, reason: 'ok' };
+          }
+          {
+            const btn = document.querySelector('[data-testid="control-button-playpause"], .ytp-play-button, #play-pause-button');
+            if (btn) {
+              btn.click();
+              return { success: true, reason: 'ok' };
+            }
+          }
+          return { success: false, reason: 'no_media_element' };
 
         case 'toggle': {
           if (el) {
-            if (el.paused) el.play().catch(() => {});
+            if (el.paused) el.play().catch(() => { });
             else el.pause();
             return { success: true, reason: 'ok' };
           }
@@ -281,7 +373,7 @@
   function safeSend(msg) {
     try {
       if (!chrome.runtime?.id) return;
-      chrome.runtime.sendMessage(msg).catch(() => {});
+      chrome.runtime.sendMessage(msg).catch(() => { });
     } catch {
       // Extension context invalidated during reload
     }
