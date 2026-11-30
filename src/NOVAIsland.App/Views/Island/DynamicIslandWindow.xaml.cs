@@ -48,9 +48,12 @@ public sealed partial class DynamicIslandWindow : Window
     private DateTime _hoverOpenCommitUntilUtc = DateTime.MinValue;
     private CancellationTokenSource? _retractCts;
 
+    private static readonly uint WM_TASKBARCREATED = RegisterWindowMessageW("TaskbarCreated");
+
     public event EventHandler? OpenDashboardRequested;
     public event EventHandler? OpenSettingsRequested;
     public event EventHandler? RefreshRestartRequested;
+    public event EventHandler? TaskbarRecreated;
 
     public DynamicIslandWindow(
         IslandViewModel island,
@@ -388,6 +391,15 @@ public sealed partial class DynamicIslandWindow : Window
                 _lastHostHeight = 0;
                 _positioner.ResetBoundsCache();
                 DispatcherQueue.TryEnqueue(ApplySettingsAndReposition);
+            }
+
+            if (WM_TASKBARCREATED != 0 && msg == WM_TASKBARCREATED)
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    TaskbarRecreated?.Invoke(this, EventArgs.Empty);
+                    EnsureStealthVisibleAndTopmost();
+                });
             }
 
             if (msg == Win32Interop.WM_NCCALCSIZE && wParam != IntPtr.Zero)
@@ -975,6 +987,9 @@ public sealed partial class DynamicIslandWindow : Window
 
     [DllImport("user32.dll")]
     private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterWindowMessageW(string lpString);
 
     private bool IsTextBoxFocused()
     {

@@ -277,10 +277,13 @@ public sealed partial class SettingsWindow : Window
                     _islandVm.Collapse(_islandVm.Music.HasActiveMedia, v);
                 });
                 AddToggleRow("Hover cursor to open island", "Automatically open the island when hovering the top bar.", s.General.HoverToOpen, v => s.General.HoverToOpen = v);
-                AddToggleRow("Launch on Windows startup", "Register under current user Run key to start with Windows.", s.General.LaunchOnStartup, v =>
+                var startupSubtitle = _startup.IsPackagedApp
+                    ? "Start DOOM Island automatically when you sign in to Windows (managed via Startup Apps)."
+                    : "Register under current user Run key to start with Windows.";
+                AddToggleRow("Launch on Windows startup", startupSubtitle, s.General.LaunchOnStartup, v =>
                 {
                     s.General.LaunchOnStartup = v;
-                    _startup.SetStartupEnabled(v);
+                    _ = ApplyStartupSettingAsync(v);
                 });
                 AddToggleRow("Always on top", "Keep the floating island above active desktop windows.", s.General.AlwaysOnTop, v => s.General.AlwaysOnTop = v);
                 AddSliderRow("Auto-collapse duration (seconds, 0 = off)", 0, 30, s.General.AutoCollapseSeconds, v => s.General.AutoCollapseSeconds = (int)v);
@@ -1409,6 +1412,19 @@ public sealed partial class SettingsWindow : Window
         row.Children.Add(input);
         row.Children.Add(addBtn);
         AddSettingRow("Excluded applications", string.Join(", ", clip.ExcludedApps), row);
+    }
+
+    private async Task ApplyStartupSettingAsync(bool enabled)
+    {
+        try
+        {
+            var state = await _startup.SetStartupEnabledAsync(enabled);
+            if (enabled && state == StartupRegistrationState.DisabledByUser)
+            {
+                await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:startupapps"));
+            }
+        }
+        catch { }
     }
 
     private async Task ExportJsonAsync()

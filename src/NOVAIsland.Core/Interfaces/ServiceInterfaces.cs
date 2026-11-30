@@ -121,15 +121,29 @@ public interface IHotkeyService
     void UnregisterAll();
 }
 
+public enum StartupRegistrationState
+{
+    Enabled,
+    Disabled,
+    DisabledByUser,
+    DisabledByPolicy,
+    EnabledByPolicy,
+    Unavailable
+}
+
 public interface IStartupService
 {
+    bool IsPackagedApp { get; }
     bool IsStartupEnabled();
     void SetStartupEnabled(bool enabled);
+    Task<StartupRegistrationState> GetStartupStateAsync(CancellationToken cancellationToken = default);
+    Task<StartupRegistrationState> SetStartupEnabledAsync(bool enabled, CancellationToken cancellationToken = default);
 }
 
 public interface ITrayService
 {
     void Initialize(string appName);
+    void EnsureInitialized();
     void UpdateTooltip(string text);
     void DisposeTray();
 }

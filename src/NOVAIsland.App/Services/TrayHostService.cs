@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using H.NotifyIcon;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Controls;
 using NOVAIsland.Core.Enums;
 using NOVAIsland.Core.Interfaces;
@@ -8,9 +9,13 @@ namespace NOVAIsland.App.Services;
 
 public sealed class TrayHostService : ITrayService, IDisposable
 {
+    private const int MaxInitRetryAttempts = 30;
     private TaskbarIcon? _trayIcon;
     private System.Drawing.Icon? _loadedTrayIcon;
     private IntPtr _hIcon;
+    private DispatcherQueueTimer? _retryTimer;
+    private int _retryAttempts;
+    private string? _pendingAppName;
 
     public event EventHandler? OpenDashboardRequested;
     public event EventHandler? OpenSettingsRequested;
@@ -21,15 +26,45 @@ public sealed class TrayHostService : ITrayService, IDisposable
 
     public void Initialize(string appName)
     {
+        _pendingAppName = appName;
         if (_trayIcon is not null)
         {
             UpdateTooltip(appName);
+            StopRetryTimer();
             return;
         }
 
-        if (FindWindowW("Shell_TrayWnd", null) == IntPtr.Zero)
+        if (TryInitializeCore(appName))
+        {
+            StopRetryTimer();
+            return;
+        }
+
+        // At Windows logon (especially MSIX StartupTask), Explorer's Shell_TrayWnd may not be ready yet.
+        StartRetryTimer();
+    }
+
+    public void EnsureInitialized()
+    {
+        if (string.IsNullOrWhiteSpace(_pendingAppName))
         {
             return;
+        }
+
+        if (_trayIcon is not null)
+        {
+            // Explorer restarted (TaskbarCreated): recreate the tray icon cleanly so it stays visible.
+            DisposeTray();
+        }
+
+        Initialize(_pendingAppName);
+    }
+
+    private bool TryInitializeCore(string appName)
+    {
+        if (FindWindowW("Shell_TrayWnd", null) == IntPtr.Zero)
+        {
+            return false;
         }
 
         var trayIcon = LoadTrayIcon();
@@ -62,7 +97,51 @@ public sealed class TrayHostService : ITrayService, IDisposable
         if (!TryCreateTrayIcon(deterministicId, appName, flyout, trayIcon) &&
             !TryCreateTrayIcon(Guid.NewGuid(), appName, flyout, trayIcon))
         {
-            DisposeTray();
+            DisposeTrayResourcesOnly();
+            return false;
+        }
+
+        return true;
+    }
+
+    private void StartRetryTimer()
+    {
+        if (_retryTimer is not null)
+        {
+            return;
+        }
+
+        var dq = DispatcherQueue.GetForCurrentThread();
+        if (dq is null)
+        {
+            return;
+        }
+
+        _retryAttempts = 0;
+        _retryTimer = dq.CreateTimer();
+        _retryTimer.Interval = TimeSpan.FromSeconds(2);
+        _retryTimer.Tick += (_, _) =>
+        {
+            if (_trayIcon is not null || string.IsNullOrWhiteSpace(_pendingAppName) || ++_retryAttempts > MaxInitRetryAttempts)
+            {
+                StopRetryTimer();
+                return;
+            }
+
+            if (TryInitializeCore(_pendingAppName))
+            {
+                StopRetryTimer();
+            }
+        };
+        _retryTimer.Start();
+    }
+
+    private void StopRetryTimer()
+    {
+        if (_retryTimer is not null)
+        {
+            _retryTimer.Stop();
+            _retryTimer = null;
         }
     }
 
@@ -99,6 +178,12 @@ public sealed class TrayHostService : ITrayService, IDisposable
     }
 
     public void DisposeTray()
+    {
+        StopRetryTimer();
+        DisposeTrayResourcesOnly();
+    }
+
+    private void DisposeTrayResourcesOnly()
     {
         _trayIcon?.Dispose();
         _trayIcon = null;

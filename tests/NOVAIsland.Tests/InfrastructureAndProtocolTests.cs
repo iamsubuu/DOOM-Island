@@ -176,6 +176,15 @@ public sealed class InfrastructureAndProtocolTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task StartupRegistrationService_UnpackagedStateMatchesRegistryWithoutThrowing()
+    {
+        var startup = new StartupRegistrationService();
+        Assert.False(startup.IsPackagedApp);
+        var state = await startup.GetStartupStateAsync();
+        Assert.Equal(startup.IsStartupEnabled(), state == NOVAIsland.Core.Interfaces.StartupRegistrationState.Enabled);
+    }
+
     private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

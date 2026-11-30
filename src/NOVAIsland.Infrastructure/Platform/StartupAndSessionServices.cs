@@ -11,24 +11,83 @@ public sealed class StartupRegistrationService : IStartupService
     private const string ValueName = AppConstants.AppDataFolderName;
     private const string PackagedStartupTaskId = "DOOMIslandStartup";
 
+    public bool IsPackagedApp => HasPackageIdentity();
+
     public bool IsStartupEnabled()
     {
         if (HasPackageIdentity())
         {
+            var state = Task.Run(() => GetStartupStateAsync()).GetAwaiter().GetResult();
+            return state is StartupRegistrationState.Enabled or StartupRegistrationState.EnabledByPolicy;
+        }
+
+        return IsRegistryStartupEnabled();
+    }
+
+    public void SetStartupEnabled(bool enabled)
+    {
+        if (HasPackageIdentity())
+        {
+            _ = SetStartupEnabledAsync(enabled);
+            return;
+        }
+
+        SetRegistryStartupEnabled(enabled);
+    }
+
+    public async Task<StartupRegistrationState> GetStartupStateAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (HasPackageIdentity())
+        {
             try
             {
-                var task = Task.Run(() => Windows.ApplicationModel.StartupTask.GetAsync(PackagedStartupTaskId).AsTask())
-                    .GetAwaiter()
-                    .GetResult();
-                return task.State is Windows.ApplicationModel.StartupTaskState.Enabled
-                    or Windows.ApplicationModel.StartupTaskState.EnabledByPolicy;
+                var task = await Windows.ApplicationModel.StartupTask.GetAsync(PackagedStartupTaskId).AsTask(cancellationToken);
+                return MapStartupTaskState(task.State);
             }
             catch
             {
-                return false;
+                return StartupRegistrationState.Unavailable;
             }
         }
 
+        return IsRegistryStartupEnabled() ? StartupRegistrationState.Enabled : StartupRegistrationState.Disabled;
+    }
+
+    public async Task<StartupRegistrationState> SetStartupEnabledAsync(bool enabled, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (HasPackageIdentity())
+        {
+            try
+            {
+                var task = await Windows.ApplicationModel.StartupTask.GetAsync(PackagedStartupTaskId).AsTask(cancellationToken);
+                if (enabled)
+                {
+                    if (task.State == Windows.ApplicationModel.StartupTaskState.Disabled)
+                    {
+                        var updated = await task.RequestEnableAsync().AsTask(cancellationToken);
+                        return MapStartupTaskState(updated);
+                    }
+
+                    return MapStartupTaskState(task.State);
+                }
+
+                task.Disable();
+                return MapStartupTaskState(task.State);
+            }
+            catch
+            {
+                return StartupRegistrationState.Unavailable;
+            }
+        }
+
+        SetRegistryStartupEnabled(enabled);
+        return IsRegistryStartupEnabled() ? StartupRegistrationState.Enabled : StartupRegistrationState.Disabled;
+    }
+
+    private static bool IsRegistryStartupEnabled()
+    {
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
@@ -52,14 +111,8 @@ public sealed class StartupRegistrationService : IStartupService
         }
     }
 
-    public void SetStartupEnabled(bool enabled)
+    private static void SetRegistryStartupEnabled(bool enabled)
     {
-        if (HasPackageIdentity())
-        {
-            _ = SetPackagedStartupAsync(enabled);
-            return;
-        }
-
         try
         {
             using var key = Registry.CurrentUser.CreateSubKey(RunKeyPath, writable: true);
@@ -82,6 +135,16 @@ public sealed class StartupRegistrationService : IStartupService
         }
     }
 
+    private static StartupRegistrationState MapStartupTaskState(Windows.ApplicationModel.StartupTaskState state) => state switch
+    {
+        Windows.ApplicationModel.StartupTaskState.Enabled => StartupRegistrationState.Enabled,
+        Windows.ApplicationModel.StartupTaskState.Disabled => StartupRegistrationState.Disabled,
+        Windows.ApplicationModel.StartupTaskState.DisabledByUser => StartupRegistrationState.DisabledByUser,
+        Windows.ApplicationModel.StartupTaskState.DisabledByPolicy => StartupRegistrationState.DisabledByPolicy,
+        Windows.ApplicationModel.StartupTaskState.EnabledByPolicy => StartupRegistrationState.EnabledByPolicy,
+        _ => StartupRegistrationState.Unavailable
+    };
+
     private static bool HasPackageIdentity()
     {
         try
@@ -92,26 +155,6 @@ public sealed class StartupRegistrationService : IStartupService
         catch
         {
             return false;
-        }
-    }
-
-    private static async Task SetPackagedStartupAsync(bool enabled)
-    {
-        try
-        {
-            var task = await Windows.ApplicationModel.StartupTask.GetAsync(PackagedStartupTaskId).AsTask();
-            if (enabled)
-            {
-                await task.RequestEnableAsync().AsTask();
-            }
-            else
-            {
-                task.Disable();
-            }
-        }
-        catch
-        {
-            // Ignore startup task errors if manifest extension is disabled by policy.
         }
     }
 }

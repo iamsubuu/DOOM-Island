@@ -135,11 +135,6 @@ public partial class App : Application
 
         var settingsVm = sp.GetRequiredService<SettingsViewModel>();
         await settingsVm.LoadAsync(_appCts.Token);
-        var startupService = sp.GetRequiredService<IStartupService>();
-        if (settingsVm.Settings.General.LaunchOnStartup && !startupService.IsStartupEnabled())
-        {
-            startupService.SetStartupEnabled(true);
-        }
 
         var themeManager = sp.GetRequiredService<ThemeManager>();
         themeManager.ApplyAppearance(settingsVm.Settings.Appearance);
@@ -152,6 +147,71 @@ public partial class App : Application
             });
 
         var islandVm = sp.GetRequiredService<IslandViewModel>();
+
+        // Create floating Dynamic Island window, single-instance signal, and tray immediately so logon delays
+        // in background services cannot leave the app invisible or drop Start Menu re-activation.
+        var positioner = sp.GetRequiredService<MultiMonitorPositioner>();
+        _islandWindow = new DynamicIslandWindow(islandVm, settingsVm, positioner, themeManager);
+        _islandWindow.OpenDashboardRequested += (_, _) => OpenDashboard();
+        _islandWindow.OpenSettingsRequested += (_, _) => OpenSettings(SettingsSectionId.General);
+        _islandWindow.RefreshRestartRequested += (_, _) => SafeUiEnqueueAsync(RefreshOrRestartIslandAsync);
+        HideOnCloseInsteadOfExit(_islandWindow, hideWindow: false);
+        _islandWindow.Activate();
+
+        // Listen for second-instance "show dashboard" requests when launched from Start Menu / Desktop
+        try
+        {
+            _showDashboardSignal = new EventWaitHandle(false, EventResetMode.AutoReset, AppConstants.ShowDashboardEventName);
+            _showDashboardWait = ThreadPool.RegisterWaitForSingleObject(
+                _showDashboardSignal,
+                (_, _) => _islandWindow?.DispatcherQueue.TryEnqueue(OpenDashboard),
+                null,
+                Timeout.Infinite,
+                executeOnlyOnce: false);
+        }
+        catch { }
+
+        var tray = sp.GetRequiredService<TrayHostService>();
+        tray.OpenDashboardRequested += (_, _) => SafeUiEnqueue(OpenDashboard);
+        tray.OpenSettingsRequested += (_, _) => SafeUiEnqueue(() => OpenSettings(SettingsSectionId.General));
+        tray.OpenFullscreenLyricsRequested += (_, _) => SafeUiEnqueue(OpenFullscreenLyrics);
+        tray.SwitchModeRequested += (_, mode) => SafeUiEnqueue(() => islandVm.SetMode(mode));
+        tray.ToggleIslandVisibilityRequested += (_, _) => SafeUiEnqueueAsync(async () =>
+        {
+            settingsVm.Settings.General.IslandEnabled = !settingsVm.Settings.General.IslandEnabled;
+            await settingsVm.SaveAsync();
+        });
+        tray.ExitRequested += (_, _) => Shutdown();
+        _islandWindow.TaskbarRecreated += (_, _) => SafeUiEnqueue(tray.EnsureInitialized);
+        try
+        {
+            tray.Initialize(settingsVm.ResolvedAppName);
+        }
+        catch (Exception ex)
+        {
+            TryWriteCrashLog(ex);
+        }
+
+        // Show Dashboard only on explicit interactive launch; Windows startup shows only the stealth bar & tray icon
+        if (!IsLaunchedFromWindowsStartup())
+        {
+            OpenDashboard();
+        }
+
+        var startupService = sp.GetRequiredService<IStartupService>();
+        try
+        {
+            var startupState = await startupService.GetStartupStateAsync(_appCts.Token);
+            if (settingsVm.Settings.General.LaunchOnStartup && startupState == StartupRegistrationState.Disabled)
+            {
+                await startupService.SetStartupEnabledAsync(true, _appCts.Token);
+            }
+        }
+        catch (Exception ex)
+        {
+            TryWriteCrashLog(ex);
+        }
+
         await islandVm.Clipboard.LoadAsync(_appCts.Token);
         await islandVm.Notifications.InitializeAsync(_appCts.Token);
         await islandVm.System.RefreshAsync(_appCts.Token);
@@ -268,28 +328,6 @@ public partial class App : Application
         };
         settingsVm.SettingsChanged += (_, _) => SyncVisualizerPowerState();
 
-        // Create floating Dynamic Island window
-        var positioner = sp.GetRequiredService<MultiMonitorPositioner>();
-        _islandWindow = new DynamicIslandWindow(islandVm, settingsVm, positioner, themeManager);
-        _islandWindow.OpenDashboardRequested += (_, _) => OpenDashboard();
-        _islandWindow.OpenSettingsRequested += (_, _) => OpenSettings(SettingsSectionId.General);
-        _islandWindow.RefreshRestartRequested += (_, _) => SafeUiEnqueueAsync(RefreshOrRestartIslandAsync);
-        HideOnCloseInsteadOfExit(_islandWindow, hideWindow: false);
-        _islandWindow.Activate();
-
-        // Listen for second-instance "show dashboard" requests when launched from Start Menu / Desktop
-        try
-        {
-            _showDashboardSignal = new EventWaitHandle(false, EventResetMode.AutoReset, AppConstants.ShowDashboardEventName);
-            _showDashboardWait = ThreadPool.RegisterWaitForSingleObject(
-                _showDashboardSignal,
-                (_, _) => _islandWindow?.DispatcherQueue.TryEnqueue(OpenDashboard),
-                null,
-                Timeout.Infinite,
-                executeOnlyOnce: false);
-        }
-        catch { }
-
         // Open Fullscreen Lyrics when requested by ViewModel
         islandVm.Lyrics.PropertyChanged += (_, e) =>
         {
@@ -298,27 +336,6 @@ public partial class App : Application
                 _islandWindow.DispatcherQueue.TryEnqueue(OpenFullscreenLyrics);
             }
         };
-
-        // Tray & Global Hotkeys & Lock Watcher
-        var tray = sp.GetRequiredService<TrayHostService>();
-        tray.OpenDashboardRequested += (_, _) => SafeUiEnqueue(OpenDashboard);
-        tray.OpenSettingsRequested += (_, _) => SafeUiEnqueue(() => OpenSettings(SettingsSectionId.General));
-        tray.OpenFullscreenLyricsRequested += (_, _) => SafeUiEnqueue(OpenFullscreenLyrics);
-        tray.SwitchModeRequested += (_, mode) => SafeUiEnqueue(() => islandVm.SetMode(mode));
-        tray.ToggleIslandVisibilityRequested += (_, _) => SafeUiEnqueueAsync(async () =>
-        {
-            settingsVm.Settings.General.IslandEnabled = !settingsVm.Settings.General.IslandEnabled;
-            await settingsVm.SaveAsync();
-        });
-        tray.ExitRequested += (_, _) => Shutdown();
-        try
-        {
-            tray.Initialize(settingsVm.ResolvedAppName);
-        }
-        catch (Exception ex)
-        {
-            TryWriteCrashLog(ex);
-        }
 
         var hotkeys = sp.GetRequiredService<IHotkeyService>();
         hotkeys.ShortcutTriggered += (_, action) => SafeUiEnqueueAsync(async () =>
@@ -359,12 +376,6 @@ public partial class App : Application
 
         // Start adaptive power-saving background loop
         StartBackgroundLoops(islandVm, settingsVm, _appCts.Token);
-
-        // Show Dashboard only on explicit interactive launch; Windows startup shows only the stealth bar
-        if (!IsLaunchedFromWindowsStartup())
-        {
-            OpenDashboard();
-        }
         }
         catch (Exception ex)
         {
@@ -685,15 +696,28 @@ public partial class App : Application
         {
             try
             {
-                var exePath = Environment.ProcessPath;
-                if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
+                var isPackaged = _host.Services.GetRequiredService<IStartupService>().IsPackagedApp;
+                if (isPackaged)
                 {
                     System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                     {
-                        FileName = exePath,
-                        Arguments = "--minimized",
+                        FileName = "explorer.exe",
+                        Arguments = $@"shell:AppsFolder\{AppConstants.StorePackageFamilyName}!App",
                         UseShellExecute = true
                     });
+                }
+                else
+                {
+                    var exePath = Environment.ProcessPath;
+                    if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
+                    {
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName = exePath,
+                            Arguments = "--minimized",
+                            UseShellExecute = true
+                        });
+                    }
                 }
             }
             catch (Exception ex)
