@@ -6,19 +6,19 @@ param(
 $ErrorActionPreference = "Stop"
 $sourceRoot = $PSScriptRoot
 
-Write-Host "Installing DOOM Island to $InstallDir..."
+Write-Host "Installing DOOMIsland Desktop to $InstallDir..."
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 Copy-Item -Path (Join-Path $sourceRoot "app\*") -Destination $InstallDir -Recurse -Force
 Copy-Item -Path (Join-Path $sourceRoot "Uninstall-DOOMIsland.ps1") -Destination $InstallDir -Force
 
 # Create Start Menu shortcut
 $startMenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
-$shortcutPath = Join-Path $startMenu "DOOM Island.lnk"
+$shortcutPath = Join-Path $startMenu "DOOMIsland Desktop.lnk"
 $wsh = New-Object -ComObject WScript.Shell
 $sc = $wsh.CreateShortcut($shortcutPath)
 $sc.TargetPath = Join-Path $InstallDir "DOOMIsland.exe"
 $sc.WorkingDirectory = $InstallDir
-$sc.Description = "DOOM Island — Native Windows Dynamic Island"
+$sc.Description = "DOOMIsland Desktop — Native Windows Dynamic Island"
 $sc.Save()
 
 # Register Native Messaging Host if ExtensionId provided
@@ -51,6 +51,6 @@ foreach ($reg in @(
     Set-ItemProperty -Path $reg -Name "(Default)" -Value $manifestPath
 }
 
-Write-Host "DOOM Island installed successfully."
+Write-Host "DOOMIsland Desktop installed successfully."
 Write-Host "Start Menu shortcut: $shortcutPath"
 Write-Host "Browser Extension folder: $(Join-Path $InstallDir 'BrowserExtension')"

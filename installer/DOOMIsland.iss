@@ -1,5 +1,5 @@
-; DOOM Island — Inno Setup 6 Installer Script
-#define AppName "DOOM Island"
+; DOOMIsland Desktop — Inno Setup 6 Installer Script
+#define AppName "DOOMIsland Desktop"
 #ifndef AppVersion
 #define AppVersion "2.5.8"
 #endif

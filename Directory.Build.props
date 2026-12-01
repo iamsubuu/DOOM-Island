@@ -8,7 +8,7 @@
     <RollForward>LatestMajor</RollForward>
     <Company>ArcSubash</Company>
     <Authors>ArcSubash</Authors>
-    <Product>DOOM Island</Product>
+    <Product>DOOMIsland Desktop</Product>
     <Copyright>Copyright © ArcSubash</Copyright>
   </PropertyGroup>
 </Project>

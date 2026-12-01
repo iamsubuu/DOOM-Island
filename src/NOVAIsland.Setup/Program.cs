@@ -56,7 +56,7 @@ internal static class Program
 
 internal static class InstallerEngine
 {
-    private const string AppName = "DOOM Island";
+    internal const string AppName = "DOOMIsland Desktop";
     internal const string PublisherName = "ArcSubash";
     internal static readonly string AppVersion = ResolveAppVersion();
 

@@ -17,7 +17,7 @@ internal sealed class SetupForm : Form
 
     public SetupForm(string defaultInstallDir)
     {
-        Text = $"DOOM Island Setup v{InstallerEngine.AppVersion}";
+        Text = $"{InstallerEngine.AppName} Setup v{InstallerEngine.AppVersion}";
         try
         {
             var exePath = Environment.ProcessPath;
@@ -56,7 +56,7 @@ internal sealed class SetupForm : Form
         var titleX = logoBox is not null ? 80 : 24;
         var titleLabel = new Label
         {
-            Text = "Install DOOM Island",
+            Text = $"Install {InstallerEngine.AppName}",
             Font = new Font("Segoe UI Semibold", 16f),
             ForeColor = Color.White,
             Location = new Point(titleX, 18),
@@ -130,7 +130,7 @@ internal sealed class SetupForm : Form
 
         _startupCheck = new CheckBox
         {
-            Text = "Start DOOM Island in background on Windows startup (stealth bar only)",
+            Text = $"Start {InstallerEngine.AppName} in background on Windows startup (stealth bar only)",
             Checked = true,
             Location = new Point(26, 242),
             Size = new Size(490, 24),
@@ -139,7 +139,7 @@ internal sealed class SetupForm : Form
 
         _launchCheck = new CheckBox
         {
-            Text = "Launch DOOM Island right after installation",
+            Text = $"Launch {InstallerEngine.AppName} right after installation",
             Checked = true,
             Location = new Point(26, 272),
             Size = new Size(380, 24),
@@ -212,7 +212,7 @@ internal sealed class SetupForm : Form
         using var dlg = new FolderBrowserDialog
         {
             SelectedPath = _pathBox.Text,
-            Description = "Choose where to install DOOM Island"
+            Description = $"Choose where to install {InstallerEngine.AppName}"
         };
         if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
         {
@@ -250,7 +250,7 @@ internal sealed class SetupForm : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"Installation failed:\n{ex.Message}", "DOOM Island Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, $"Installation failed:\n{ex.Message}", $"{InstallerEngine.AppName} Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
             _installButton.Enabled = true;
             _browseButton.Enabled = true;
             _pathBox.Enabled = true;

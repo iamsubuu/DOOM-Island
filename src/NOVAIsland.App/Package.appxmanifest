@@ -14,7 +14,7 @@
     ProcessorArchitecture="x64" />
 
   <Properties>
-    <DisplayName>DOOM Island - Dynamic Island</DisplayName>
+    <DisplayName>DOOMIsland Desktop</DisplayName>
     <PublisherDisplayName>ArcSubash</PublisherDisplayName>
     <Logo>Assets\Images\StoreLogo.png</Logo>
   </Properties>
