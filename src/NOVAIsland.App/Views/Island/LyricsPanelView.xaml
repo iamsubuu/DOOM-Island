@@ -37,6 +37,13 @@
                     Background="{StaticResource IslandControlBgBrush}">
                     <TextBlock x:Name="SearchToggleLabel" Text="LRCLIB Search" FontSize="11.5" />
                 </Button>
+                <Button
+                    x:Name="PopOutBtn"
+                    Click="OnPopOutFloatingClick"
+                    Style="{StaticResource IslandIconButtonStyle}"
+                    ToolTipService.ToolTip="Pop Out Floating Lyrics">
+                    <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE8A7;" FontSize="12" />
+                </Button>
                 <Button Click="OnOpenFullscreenClick" Style="{StaticResource IslandIconButtonStyle}" ToolTipService.ToolTip="Fullscreen Lyrics">
                     <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE740;" FontSize="12" />
                 </Button>

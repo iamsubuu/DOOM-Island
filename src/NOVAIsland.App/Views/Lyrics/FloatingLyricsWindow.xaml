@@ -1,0 +1,169 @@
+<Window
+    x:Class="NOVAIsland.App.Views.Lyrics.FloatingLyricsWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:NOVAIsland.App.Controls"
+    xmlns:lyrics="using:NOVAIsland.App.Views.Lyrics">
+    <Grid x:Name="RootGrid" Background="Transparent">
+        <Border
+            x:Name="FloatingShell"
+            CornerRadius="22"
+            Background="{StaticResource IslandSurfaceBrush}"
+            BorderBrush="{StaticResource IslandBorderStrongBrush}"
+            BorderThickness="1">
+            <Grid>
+                <!-- Live Theme Ambient Glow & Top Glossy Glass Sheen Layer -->
+                <Border
+                    x:Name="FloatingAmbientGlow"
+                    IsHitTestVisible="False"
+                    CornerRadius="{Binding ElementName=FloatingShell, Path=CornerRadius}">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                            <GradientStop x:Name="AmbientStop0" Color="#32A855F7" Offset="0" />
+                            <GradientStop x:Name="AmbientStop1" Color="#1822D3EE" Offset="0.52" />
+                            <GradientStop Color="#00000000" Offset="1" />
+                        </LinearGradientBrush>
+                    </Border.Background>
+                </Border>
+
+                <Border
+                    x:Name="FloatingGlassSheen"
+                    IsHitTestVisible="False"
+                    CornerRadius="{Binding ElementName=FloatingShell, Path=CornerRadius}">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop x:Name="GlassSheenTopStop" Color="#2CFFFFFF" Offset="0" />
+                            <GradientStop x:Name="GlassSheenMidStop" Color="#08FFFFFF" Offset="0.26" />
+                            <GradientStop Color="#00FFFFFF" Offset="1" />
+                        </LinearGradientBrush>
+                    </Border.Background>
+                </Border>
+
+                <!-- Live Theme Energy Sweep along Bottom Glass Rim -->
+                <Border
+                    x:Name="FloatingEnergySweep"
+                    IsHitTestVisible="False"
+                    Height="2"
+                    CornerRadius="1"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Bottom"
+                    Margin="28,0,28,1">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                            <GradientStop x:Name="EnergySweepStartStop" Color="#00A855F7" Offset="0" />
+                            <GradientStop x:Name="EnergySweepMidStop" Color="#CCA855F7" Offset="0.38" />
+                            <GradientStop x:Name="EnergySweepMid2Stop" Color="#CC22D3EE" Offset="0.65" />
+                            <GradientStop x:Name="EnergySweepEndStop" Color="#0022D3EE" Offset="1" />
+                        </LinearGradientBrush>
+                    </Border.Background>
+                </Border>
+
+                <!-- Content Layout -->
+                <Grid Padding="14,12,14,12" RowSpacing="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Draggable Header + Close Button -->
+                    <Grid
+                        x:Name="DragHeader"
+                        Grid.Row="0"
+                        Background="Transparent"
+                        ColumnSpacing="10"
+                        PointerPressed="OnDragHeaderPointerPressed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="30" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <controls:SafeMediaImage x:Name="MiniArt" Width="30" Height="30" ImageCornerRadius="8" />
+
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                            <TextBlock
+                                x:Name="TitleText"
+                                Text="No Active Track"
+                                FontSize="12.5"
+                                FontWeight="SemiBold"
+                                Foreground="{StaticResource IslandTextPrimaryBrush}"
+                                TextTrimming="CharacterEllipsis" />
+                            <TextBlock
+                                x:Name="ArtistText"
+                                Text="LRCLIB"
+                                FontSize="10.5"
+                                Foreground="{StaticResource IslandTextSecondaryBrush}"
+                                TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+
+                        <Button
+                            Grid.Column="2"
+                            Click="OnCloseClick"
+                            Style="{StaticResource IslandIconButtonStyle}"
+                            Padding="6"
+                            ToolTipService.ToolTip="Close floating lyrics">
+                            <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE711;" FontSize="11.5" />
+                        </Button>
+                    </Grid>
+
+                    <!-- Synced Lyrics Stream -->
+                    <ScrollViewer
+                        x:Name="LyricsScrollViewer"
+                        Grid.Row="1"
+                        VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="LyricsLinesPanel" Spacing="8" Padding="2,18,2,18" />
+                    </ScrollViewer>
+
+                    <!-- Compact Footer Transport -->
+                    <Border
+                        Grid.Row="2"
+                        BorderBrush="{StaticResource IslandDividerBrush}"
+                        BorderThickness="0,1,0,0"
+                        Padding="0,8,0,0">
+                        <Grid>
+                            <TextBlock
+                                x:Name="ProgressText"
+                                Text="0:00 / 0:00"
+                                Style="{StaticResource MonoTabularTextStyle}"
+                                Foreground="{StaticResource IslandTextSecondaryBrush}"
+                                VerticalAlignment="Center" />
+
+                            <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" Padding="0,0,10,0">
+                                <Button Click="OnPrevClick" Style="{StaticResource IslandIconButtonStyle}" Padding="5">
+                                    <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE892;" FontSize="11.5" />
+                                </Button>
+                                <Button
+                                    Click="OnPlayPauseClick"
+                                    Width="26"
+                                    Height="26"
+                                    CornerRadius="13"
+                                    Padding="0"
+                                    Background="#FFFFFFFF"
+                                    Foreground="#FF09090B"
+                                    BorderThickness="0">
+                                    <FontIcon x:Name="PlayIcon" FontFamily="Segoe MDL2 Assets" Glyph="&#xE768;" FontSize="11" Foreground="#FF09090B" />
+                                </Button>
+                                <Button Click="OnNextClick" Style="{StaticResource IslandIconButtonStyle}" Padding="5">
+                                    <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE893;" FontSize="11.5" />
+                                </Button>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </Grid>
+
+                <!-- Frameless All-Edge & Corner Resize Grips -->
+                <lyrics:ResizeRegion HorizontalAlignment="Stretch" VerticalAlignment="Top" Height="7" Margin="14,0,14,0" CursorShape="SizeNorthSouth" HitTestCode="12" ResizePressed="OnResizeHandlePressed" />
+                <lyrics:ResizeRegion HorizontalAlignment="Stretch" VerticalAlignment="Bottom" Height="7" Margin="14,0,14,0" CursorShape="SizeNorthSouth" HitTestCode="15" ResizePressed="OnResizeHandlePressed" />
+                <lyrics:ResizeRegion HorizontalAlignment="Left" VerticalAlignment="Stretch" Width="7" Margin="0,14,0,14" CursorShape="SizeWestEast" HitTestCode="10" ResizePressed="OnResizeHandlePressed" />
+                <lyrics:ResizeRegion HorizontalAlignment="Right" VerticalAlignment="Stretch" Width="7" Margin="0,14,0,14" CursorShape="SizeWestEast" HitTestCode="11" ResizePressed="OnResizeHandlePressed" />
+                <lyrics:ResizeRegion HorizontalAlignment="Left" VerticalAlignment="Top" Width="14" Height="14" CursorShape="SizeNorthwestSoutheast" HitTestCode="13" ResizePressed="OnResizeHandlePressed" />
+                <lyrics:ResizeRegion HorizontalAlignment="Right" VerticalAlignment="Top" Width="14" Height="14" CursorShape="SizeNortheastSouthwest" HitTestCode="14" ResizePressed="OnResizeHandlePressed" />
+                <lyrics:ResizeRegion HorizontalAlignment="Left" VerticalAlignment="Bottom" Width="14" Height="14" CursorShape="SizeNortheastSouthwest" HitTestCode="16" ResizePressed="OnResizeHandlePressed" />
+                <lyrics:ResizeRegion HorizontalAlignment="Right" VerticalAlignment="Bottom" Width="16" Height="16" CursorShape="SizeNorthwestSoutheast" HitTestCode="17" ResizePressed="OnResizeHandlePressed">
+                    <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE740;" FontSize="8" Opacity="0.45" Foreground="{StaticResource IslandTextSecondaryBrush}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,5,5" />
+                </lyrics:ResizeRegion>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

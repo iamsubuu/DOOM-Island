@@ -29,6 +29,7 @@ public partial class App : Application
     private DashboardWindow? _dashboardWindow;
     private SettingsWindow? _settingsWindow;
     private FullscreenLyricsWindow? _fullscreenWindow;
+    private FloatingLyricsWindow? _floatingWindow;
     private CancellationTokenSource? _appCts;
     private EventWaitHandle? _showDashboardSignal;
     private RegisteredWaitHandle? _showDashboardWait;
@@ -142,6 +143,7 @@ public partial class App : Application
             SafeUiEnqueue(() =>
             {
                 themeManager.ApplyAppearance(settingsVm.Settings.Appearance);
+                _floatingWindow?.ApplyThemeAndAppearance();
                 sp.GetRequiredService<TrayHostService>().UpdateTooltip(settingsVm.ResolvedAppName);
                 sp.GetRequiredService<CompositeBrowserMediaBridge>().NotifySettingsChanged();
             });
@@ -282,6 +284,7 @@ public partial class App : Application
                 if (settingsVm.Settings.Appearance.Theme == ThemePreset.ArtworkDynamic)
                 {
                     themeManager.ApplyAppearance(settingsVm.Settings.Appearance);
+                    _floatingWindow?.ApplyThemeAndAppearance();
                 }
             });
         };
@@ -328,12 +331,26 @@ public partial class App : Application
         };
         settingsVm.SettingsChanged += (_, _) => SyncVisualizerPowerState();
 
-        // Open Fullscreen Lyrics when requested by ViewModel
+        // Open Fullscreen or Pop-Out Floating Lyrics when requested by ViewModel
         islandVm.Lyrics.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(LyricsViewModel.IsFullscreenOpen) && islandVm.Lyrics.IsFullscreenOpen)
             {
                 _islandWindow.DispatcherQueue.TryEnqueue(OpenFullscreenLyrics);
+            }
+            else if (e.PropertyName == nameof(LyricsViewModel.IsFloatingOpen))
+            {
+                _islandWindow.DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (islandVm.Lyrics.IsFloatingOpen)
+                    {
+                        OpenFloatingLyrics();
+                    }
+                    else
+                    {
+                        CloseFloatingLyrics();
+                    }
+                });
             }
         };
 
@@ -449,6 +466,7 @@ public partial class App : Application
                     var visualPlaybackActive = islandVm.Music.IsPlaying && (
                         _isDashboardVisible ||
                         _fullscreenWindow is not null ||
+                        _floatingWindow is not null ||
                         !settingsVm.Settings.General.StealthTopBar ||
                         islandVm.Mode is IslandMode.Music or IslandMode.Expanded or IslandMode.Lyrics);
 
@@ -631,6 +649,31 @@ public partial class App : Application
         _fullscreenWindow.Activate();
     }
 
+    private void OpenFloatingLyrics()
+    {
+        var sp = _host.Services;
+        if (_floatingWindow is null)
+        {
+            _floatingWindow = new FloatingLyricsWindow(
+                sp.GetRequiredService<LyricsViewModel>(),
+                sp.GetRequiredService<MusicViewModel>(),
+                sp.GetRequiredService<SettingsViewModel>(),
+                sp.GetRequiredService<ThemeManager>());
+            _floatingWindow.Closed += (_, _) =>
+            {
+                sp.GetRequiredService<LyricsViewModel>().IsFloatingOpen = false;
+                _floatingWindow = null;
+            };
+        }
+        _floatingWindow.Activate();
+    }
+
+    private void CloseFloatingLyrics()
+    {
+        try { _floatingWindow?.Close(); } catch { }
+        _floatingWindow = null;
+    }
+
     private async Task RefreshOrRestartIslandAsync()
     {
         var ct = _appCts?.Token ?? CancellationToken.None;
@@ -658,6 +701,7 @@ public partial class App : Application
             sp.GetRequiredService<TrayHostService>().UpdateTooltip(settingsVm.ResolvedAppName);
             sp.GetRequiredService<MultiMonitorPositioner>().ResetBoundsCache();
             _islandWindow?.ApplySettingsAndReposition();
+            _floatingWindow?.ApplyThemeAndAppearance();
             _islandWindow?.EnsureStealthVisibleAndTopmost();
             _islandWindow?.UpdateClock();
         }
@@ -685,6 +729,7 @@ public partial class App : Application
         try { _dashboardWindow?.Close(); } catch { }
         try { _settingsWindow?.Close(); } catch { }
         try { _fullscreenWindow?.Close(); } catch { }
+        try { _floatingWindow?.Close(); } catch { }
         try { _islandWindow?.Close(); } catch { }
         if (_ownsMutex)
         {

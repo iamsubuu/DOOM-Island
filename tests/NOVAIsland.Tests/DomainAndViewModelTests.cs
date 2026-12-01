@@ -154,4 +154,23 @@ public sealed class DomainAndViewModelTests
         Assert.Equal("5.6 / 8 GB", SystemViewModel.FormatMemorySummary(5.6, 8.0));
         Assert.Equal("6.0 / 16 GB", SystemViewModel.FormatMemorySummary(6.0, 16.0));
     }
+
+    [Fact]
+    public void LyricsViewModel_IsFloatingOpen_ShouldRaisePropertyChanged()
+    {
+        var lyricsService = Substitute.For<ILyricsService>();
+        var bridge = Substitute.For<IBrowserMediaBridge>();
+        var music = new MusicViewModel(bridge);
+        var lyrics = new LyricsViewModel(lyricsService, music);
+
+        var changedProps = new List<string?>();
+        lyrics.PropertyChanged += (_, e) => changedProps.Add(e.PropertyName);
+
+        Assert.False(lyrics.IsFloatingOpen);
+        lyrics.IsFloatingOpen = true;
+        Assert.True(lyrics.IsFloatingOpen);
+        lyrics.IsFloatingOpen = false;
+        Assert.False(lyrics.IsFloatingOpen);
+        Assert.Contains(nameof(LyricsViewModel.IsFloatingOpen), changedProps);
+    }
 }

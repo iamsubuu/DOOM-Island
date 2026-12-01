@@ -244,6 +244,9 @@ public sealed partial class LyricsViewModel : ObservableObject
     [ObservableProperty]
     private bool _isFullscreenOpen;
 
+    [ObservableProperty]
+    private bool _isFloatingOpen;
+
     public LyricsViewModel(ILyricsService lyricsService, MusicViewModel music)
     {
         _lyricsService = lyricsService;

@@ -87,6 +87,10 @@ public sealed partial class LyricsPanelView : UserControl
         SearchPanel.Visibility = _lyrics.IsSearchOpen ? Visibility.Visible : Visibility.Collapsed;
         LyricsScrollViewer.Visibility = _lyrics.IsSearchOpen ? Visibility.Collapsed : Visibility.Visible;
         SearchToggleLabel.Text = _lyrics.IsSearchOpen ? "Close Search" : "LRCLIB Search";
+        PopOutBtn.Background = _lyrics.IsFloatingOpen
+            ? (Brush)Application.Current.Resources["IslandControlActiveBrush"]
+            : new SolidColorBrush(Colors.Transparent);
+        ToolTipService.SetToolTip(PopOutBtn, _lyrics.IsFloatingOpen ? "Close Floating Lyrics" : "Pop Out Floating Lyrics");
 
         RebuildLinesIfChanged();
         UpdateLineHighlightsInPlace();
@@ -302,6 +306,11 @@ public sealed partial class LyricsPanelView : UserControl
         _lyrics.SearchQuery = SearchInput.Text;
         var allowNet = !(_settings?.Settings.Privacy.LocalOnlyMode ?? false);
         await _lyrics.SearchManualAsync(allowNet);
+    }
+
+    private void OnPopOutFloatingClick(object sender, RoutedEventArgs e)
+    {
+        if (_lyrics is not null) _lyrics.IsFloatingOpen = !_lyrics.IsFloatingOpen;
     }
 
     private void OnOpenFullscreenClick(object sender, RoutedEventArgs e)

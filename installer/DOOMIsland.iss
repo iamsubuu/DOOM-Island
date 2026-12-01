@@ -1,7 +1,7 @@
 ; DOOMIsland Desktop — Inno Setup 6 Installer Script
 #define AppName "DOOMIsland Desktop"
 #ifndef AppVersion
-#define AppVersion "2.5.8"
+#define AppVersion "2.6.0"
 #endif
 #define AppExeName "DOOMIsland.exe"
 
