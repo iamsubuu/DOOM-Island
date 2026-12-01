@@ -173,4 +173,24 @@ public sealed class DomainAndViewModelTests
         Assert.False(lyrics.IsFloatingOpen);
         Assert.Contains(nameof(LyricsViewModel.IsFloatingOpen), changedProps);
     }
+
+    [Fact]
+    public void FloatingWindowBoundsHelper_ShouldResizeEdgesAndClampToMinSize()
+    {
+        var start = new PixelRect(100, 100, 460, 460); // 360x360
+
+        // Bottom-right expand
+        var br = FloatingWindowBoundsHelper.ComputeResizedBounds(start, FloatingWindowBoundsHelper.HitBottomRight, 40, 20, 240, 240);
+        Assert.Equal(new PixelRect(100, 100, 500, 480), br);
+
+        // Top-left shrink past minimum clamps cleanly to 240x240 anchored at bottom-right
+        var tlClamped = FloatingWindowBoundsHelper.ComputeResizedBounds(start, FloatingWindowBoundsHelper.HitTopLeft, 200, 200, 240, 240);
+        Assert.Equal(new PixelRect(220, 220, 460, 460), tlClamped);
+        Assert.Equal(240, tlClamped.Width);
+        Assert.Equal(240, tlClamped.Height);
+
+        // Top-right expand
+        var tr = FloatingWindowBoundsHelper.ComputeResizedBounds(start, FloatingWindowBoundsHelper.HitTopRight, 30, -25, 240, 240);
+        Assert.Equal(new PixelRect(100, 75, 490, 460), tr);
+    }
 }

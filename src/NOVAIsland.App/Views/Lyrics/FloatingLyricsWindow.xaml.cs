@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using NOVAIsland.Core.Services;
 using NOVAIsland.Core.ViewModels;
 using NativeWin32 = NOVAIsland.Infrastructure.Platform.Win32Interop;
 using Windows.Foundation;
@@ -34,16 +35,18 @@ public sealed partial class ResizeRegion : Grid
 
     private InputSystemCursorShape _cursorShape = InputSystemCursorShape.Arrow;
 
-    public event EventHandler<int>? ResizePressed;
+    public event EventHandler<PointerRoutedEventArgs>? ResizeStarted;
+    public event EventHandler<PointerRoutedEventArgs>? ResizeMoved;
+    public event EventHandler<PointerRoutedEventArgs>? ResizeEnded;
 
     public ResizeRegion()
     {
         Background = new SolidColorBrush(Colors.Transparent);
-        PointerPressed += (_, e) =>
-        {
-            e.Handled = true;
-            ResizePressed?.Invoke(this, HitTestCode);
-        };
+        PointerPressed += (_, e) => ResizeStarted?.Invoke(this, e);
+        PointerMoved += (_, e) => ResizeMoved?.Invoke(this, e);
+        PointerReleased += (_, e) => ResizeEnded?.Invoke(this, e);
+        PointerCaptureLost += (_, e) => ResizeEnded?.Invoke(this, e);
+        PointerCanceled += (_, e) => ResizeEnded?.Invoke(this, e);
     }
 }
 
@@ -51,8 +54,6 @@ public sealed partial class FloatingLyricsWindow : Window
 {
     private const int DefaultSquareDip = 360;
     private const int MinSquareDip = 240;
-    private const uint WM_NCLBUTTONDOWN = 0x00A1;
-    private const int HTCAPTION = 2;
 
     private readonly LyricsViewModel _lyrics;
     private readonly MusicViewModel _music;
@@ -66,6 +67,11 @@ public sealed partial class FloatingLyricsWindow : Window
     private string? _lastArtworkUri;
     private string _renderedLinesSignature = string.Empty;
     private bool _isClosed;
+    private UIElement? _activeInteractionElement;
+    private uint? _activePointerId;
+    private int _activeHitTestCode;
+    private NativeWin32.POINT _interactionStartCursor;
+    private PixelRect _interactionStartRect;
 
     public FloatingLyricsWindow(
         LyricsViewModel lyrics,
@@ -415,25 +421,130 @@ public sealed partial class FloatingLyricsWindow : Window
 
     private void OnDragHeaderPointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (_hwnd == IntPtr.Zero) return;
-        // Do not start window drag if the user pressed a button inside the header (e.g., Close)
         if (FindAncestorButton(e.OriginalSource as DependencyObject) is not null)
         {
             return;
         }
 
-        if (e.GetCurrentPoint(this.Content).Properties.IsLeftButtonPressed)
+        BeginPointerInteraction(DragHeader, e, FloatingWindowBoundsHelper.HitCaption);
+    }
+
+    private void OnDragHeaderPointerMoved(object sender, PointerRoutedEventArgs e) =>
+        UpdatePointerInteraction(e);
+
+    private void OnDragHeaderPointerReleased(object sender, PointerRoutedEventArgs e) =>
+        EndPointerInteraction(e);
+
+    private void OnResizeHandleStarted(object? sender, PointerRoutedEventArgs e)
+    {
+        if (sender is ResizeRegion region)
         {
-            ReleaseCapture();
-            SendMessage(_hwnd, WM_NCLBUTTONDOWN, new IntPtr(HTCAPTION), IntPtr.Zero);
+            BeginPointerInteraction(region, e, region.HitTestCode);
         }
     }
 
-    private void OnResizeHandlePressed(object sender, int hitTestCode)
+    private void OnResizeHandleMoved(object? sender, PointerRoutedEventArgs e) =>
+        UpdatePointerInteraction(e);
+
+    private void OnResizeHandleEnded(object? sender, PointerRoutedEventArgs e) =>
+        EndPointerInteraction(e);
+
+    private void BeginPointerInteraction(UIElement target, PointerRoutedEventArgs e, int hitTestCode)
     {
-        if (_hwnd == IntPtr.Zero) return;
-        ReleaseCapture();
-        SendMessage(_hwnd, WM_NCLBUTTONDOWN, new IntPtr(hitTestCode), IntPtr.Zero);
+        if (_hwnd == IntPtr.Zero || !e.GetCurrentPoint(target).Properties.IsLeftButtonPressed)
+        {
+            return;
+        }
+
+        if (!NativeWin32.GetCursorPos(out var cursor) || !NativeWin32.GetWindowRect(_hwnd, out var rect))
+        {
+            return;
+        }
+
+        if (target.CapturePointer(e.Pointer))
+        {
+            _activeInteractionElement = target;
+            _activePointerId = e.Pointer.PointerId;
+            _activeHitTestCode = hitTestCode;
+            _interactionStartCursor = cursor;
+            _interactionStartRect = new PixelRect(rect.Left, rect.Top, rect.Right, rect.Bottom);
+            e.Handled = true;
+        }
+    }
+
+    private void UpdatePointerInteraction(PointerRoutedEventArgs e)
+    {
+        if (_hwnd == IntPtr.Zero || _activePointerId != e.Pointer.PointerId)
+        {
+            return;
+        }
+
+        if (!e.GetCurrentPoint(null).Properties.IsLeftButtonPressed)
+        {
+            EndPointerInteraction(e);
+            return;
+        }
+
+        if (!NativeWin32.GetCursorPos(out var cursor))
+        {
+            return;
+        }
+
+        var dx = cursor.X - _interactionStartCursor.X;
+        var dy = cursor.Y - _interactionStartCursor.Y;
+
+        if (_activeHitTestCode == FloatingWindowBoundsHelper.HitCaption)
+        {
+            NativeWin32.SetWindowPos(
+                _hwnd,
+                IntPtr.Zero,
+                _interactionStartRect.Left + dx,
+                _interactionStartRect.Top + dy,
+                0,
+                0,
+                NativeWin32.SWP_NOSIZE | NativeWin32.SWP_NOZORDER | NativeWin32.SWP_NOACTIVATE);
+        }
+        else
+        {
+            var scale = Math.Max(96u, NativeWin32.GetDpiForWindow(_hwnd)) / 96.0;
+            var minPx = (int)Math.Round(MinSquareDip * scale);
+            var next = FloatingWindowBoundsHelper.ComputeResizedBounds(
+                _interactionStartRect,
+                _activeHitTestCode,
+                dx,
+                dy,
+                minPx,
+                minPx);
+            NativeWin32.SetWindowPos(
+                _hwnd,
+                IntPtr.Zero,
+                next.Left,
+                next.Top,
+                next.Width,
+                next.Height,
+                NativeWin32.SWP_NOZORDER | NativeWin32.SWP_NOACTIVATE);
+        }
+
+        e.Handled = true;
+    }
+
+    private void EndPointerInteraction(PointerRoutedEventArgs e)
+    {
+        if (_activePointerId != e.Pointer.PointerId)
+        {
+            return;
+        }
+
+        try
+        {
+            _activeInteractionElement?.ReleasePointerCapture(e.Pointer);
+        }
+        catch { }
+
+        _activeInteractionElement = null;
+        _activePointerId = null;
+        _activeHitTestCode = 0;
+        e.Handled = true;
     }
 
     private static Button? FindAncestorButton(DependencyObject? node)
@@ -453,11 +564,4 @@ public sealed partial class FloatingLyricsWindow : Window
     private async void OnPlayPauseClick(object sender, RoutedEventArgs e) => await _music.TogglePlayPauseAsync();
 
     private async void OnNextClick(object sender, RoutedEventArgs e) => await _music.NextTrackAsync();
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool ReleaseCapture();
-
-    [DllImport("user32.dll", CharSet = CharSet.Auto)]
-    private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 }

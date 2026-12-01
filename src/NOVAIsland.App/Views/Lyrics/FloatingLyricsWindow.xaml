@@ -72,7 +72,11 @@
                         Grid.Row="0"
                         Background="Transparent"
                         ColumnSpacing="10"
-                        PointerPressed="OnDragHeaderPointerPressed">
+                        PointerPressed="OnDragHeaderPointerPressed"
+                        PointerMoved="OnDragHeaderPointerMoved"
+                        PointerReleased="OnDragHeaderPointerReleased"
+                        PointerCaptureLost="OnDragHeaderPointerReleased"
+                        PointerCanceled="OnDragHeaderPointerReleased">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="30" />
                             <ColumnDefinition Width="*" />
@@ -153,14 +157,14 @@
                 </Grid>
 
                 <!-- Frameless All-Edge & Corner Resize Grips -->
-                <lyrics:ResizeRegion HorizontalAlignment="Stretch" VerticalAlignment="Top" Height="7" Margin="14,0,14,0" CursorShape="SizeNorthSouth" HitTestCode="12" ResizePressed="OnResizeHandlePressed" />
-                <lyrics:ResizeRegion HorizontalAlignment="Stretch" VerticalAlignment="Bottom" Height="7" Margin="14,0,14,0" CursorShape="SizeNorthSouth" HitTestCode="15" ResizePressed="OnResizeHandlePressed" />
-                <lyrics:ResizeRegion HorizontalAlignment="Left" VerticalAlignment="Stretch" Width="7" Margin="0,14,0,14" CursorShape="SizeWestEast" HitTestCode="10" ResizePressed="OnResizeHandlePressed" />
-                <lyrics:ResizeRegion HorizontalAlignment="Right" VerticalAlignment="Stretch" Width="7" Margin="0,14,0,14" CursorShape="SizeWestEast" HitTestCode="11" ResizePressed="OnResizeHandlePressed" />
-                <lyrics:ResizeRegion HorizontalAlignment="Left" VerticalAlignment="Top" Width="14" Height="14" CursorShape="SizeNorthwestSoutheast" HitTestCode="13" ResizePressed="OnResizeHandlePressed" />
-                <lyrics:ResizeRegion HorizontalAlignment="Right" VerticalAlignment="Top" Width="14" Height="14" CursorShape="SizeNortheastSouthwest" HitTestCode="14" ResizePressed="OnResizeHandlePressed" />
-                <lyrics:ResizeRegion HorizontalAlignment="Left" VerticalAlignment="Bottom" Width="14" Height="14" CursorShape="SizeNortheastSouthwest" HitTestCode="16" ResizePressed="OnResizeHandlePressed" />
-                <lyrics:ResizeRegion HorizontalAlignment="Right" VerticalAlignment="Bottom" Width="16" Height="16" CursorShape="SizeNorthwestSoutheast" HitTestCode="17" ResizePressed="OnResizeHandlePressed">
+                <lyrics:ResizeRegion HorizontalAlignment="Stretch" VerticalAlignment="Top" Height="7" Margin="14,0,14,0" CursorShape="SizeNorthSouth" HitTestCode="12" ResizeStarted="OnResizeHandleStarted" ResizeMoved="OnResizeHandleMoved" ResizeEnded="OnResizeHandleEnded" />
+                <lyrics:ResizeRegion HorizontalAlignment="Stretch" VerticalAlignment="Bottom" Height="7" Margin="14,0,14,0" CursorShape="SizeNorthSouth" HitTestCode="15" ResizeStarted="OnResizeHandleStarted" ResizeMoved="OnResizeHandleMoved" ResizeEnded="OnResizeHandleEnded" />
+                <lyrics:ResizeRegion HorizontalAlignment="Left" VerticalAlignment="Stretch" Width="7" Margin="0,14,0,14" CursorShape="SizeWestEast" HitTestCode="10" ResizeStarted="OnResizeHandleStarted" ResizeMoved="OnResizeHandleMoved" ResizeEnded="OnResizeHandleEnded" />
+                <lyrics:ResizeRegion HorizontalAlignment="Right" VerticalAlignment="Stretch" Width="7" Margin="0,14,0,14" CursorShape="SizeWestEast" HitTestCode="11" ResizeStarted="OnResizeHandleStarted" ResizeMoved="OnResizeHandleMoved" ResizeEnded="OnResizeHandleEnded" />
+                <lyrics:ResizeRegion HorizontalAlignment="Left" VerticalAlignment="Top" Width="14" Height="14" CursorShape="SizeNorthwestSoutheast" HitTestCode="13" ResizeStarted="OnResizeHandleStarted" ResizeMoved="OnResizeHandleMoved" ResizeEnded="OnResizeHandleEnded" />
+                <lyrics:ResizeRegion HorizontalAlignment="Right" VerticalAlignment="Top" Width="14" Height="14" CursorShape="SizeNortheastSouthwest" HitTestCode="14" ResizeStarted="OnResizeHandleStarted" ResizeMoved="OnResizeHandleMoved" ResizeEnded="OnResizeHandleEnded" />
+                <lyrics:ResizeRegion HorizontalAlignment="Left" VerticalAlignment="Bottom" Width="14" Height="14" CursorShape="SizeNortheastSouthwest" HitTestCode="16" ResizeStarted="OnResizeHandleStarted" ResizeMoved="OnResizeHandleMoved" ResizeEnded="OnResizeHandleEnded" />
+                <lyrics:ResizeRegion HorizontalAlignment="Right" VerticalAlignment="Bottom" Width="16" Height="16" CursorShape="SizeNorthwestSoutheast" HitTestCode="17" ResizeStarted="OnResizeHandleStarted" ResizeMoved="OnResizeHandleMoved" ResizeEnded="OnResizeHandleEnded">
                     <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE740;" FontSize="8" Opacity="0.45" Foreground="{StaticResource IslandTextSecondaryBrush}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,5,5" />
                 </lyrics:ResizeRegion>
             </Grid>

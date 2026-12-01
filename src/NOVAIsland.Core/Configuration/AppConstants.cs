@@ -15,7 +15,7 @@ public static class AppConstants
     public const string StorePackageFamilyName = "ArcSubash.DOOMIslandDesktop_vafw60knffsyr";
     public const string StorePackageSid = "S-1-15-2-3420248820-3315290472-3711675907-2922421225-92564448-2571477983-3885522024";
     public const string StoreId = "9NKTQJ90HJPR";
-    public const string AppVersion = "2.6.0";
+    public const string AppVersion = "2.6.1";
     public const string AppDataFolderName = "DOOMIsland";
     public const string DatabaseFileName = "doom_island.db";
     public const string NativeMessagingHostName = "com.doomisland.host";

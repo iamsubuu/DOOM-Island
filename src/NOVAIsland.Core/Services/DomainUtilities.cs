@@ -109,3 +109,52 @@ public static class SpringPhysicsConfigMapper
         return new SpringConfig(damping, TimeSpan.FromMilliseconds(basePeriodMs / clampedSpeed), Instant: false);
     }
 }
+
+public readonly record struct PixelRect(int Left, int Top, int Right, int Bottom)
+{
+    public int Width => Right - Left;
+    public int Height => Bottom - Top;
+}
+
+public static class FloatingWindowBoundsHelper
+{
+    public const int HitCaption = 2;
+    public const int HitLeft = 10;
+    public const int HitRight = 11;
+    public const int HitTop = 12;
+    public const int HitTopLeft = 13;
+    public const int HitTopRight = 14;
+    public const int HitBottom = 15;
+    public const int HitBottomLeft = 16;
+    public const int HitBottomRight = 17;
+
+    public static PixelRect ComputeResizedBounds(PixelRect start, int hitTestCode, int dx, int dy, int minWidth, int minHeight)
+    {
+        var left = start.Left;
+        var top = start.Top;
+        var right = start.Right;
+        var bottom = start.Bottom;
+
+        if (hitTestCode is HitLeft or HitTopLeft or HitBottomLeft)
+        {
+            left = Math.Min(start.Left + dx, start.Right - minWidth);
+        }
+
+        if (hitTestCode is HitRight or HitTopRight or HitBottomRight)
+        {
+            right = Math.Max(start.Right + dx, start.Left + minWidth);
+        }
+
+        if (hitTestCode is HitTop or HitTopLeft or HitTopRight)
+        {
+            top = Math.Min(start.Top + dy, start.Bottom - minHeight);
+        }
+
+        if (hitTestCode is HitBottom or HitBottomLeft or HitBottomRight)
+        {
+            bottom = Math.Max(start.Bottom + dy, start.Top + minHeight);
+        }
+
+        return new PixelRect(left, top, right, bottom);
+    }
+}

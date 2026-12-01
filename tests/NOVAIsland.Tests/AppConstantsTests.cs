@@ -21,7 +21,7 @@ public sealed class AppConstantsTests
         Assert.Equal("ArcSubash.DOOMIslandDesktop_vafw60knffsyr", AppConstants.StorePackageFamilyName);
         Assert.Equal("S-1-15-2-3420248820-3315290472-3711675907-2922421225-92564448-2571477983-3885522024", AppConstants.StorePackageSid);
         Assert.Equal("9NKTQJ90HJPR", AppConstants.StoreId);
-        Assert.Equal("2.6.0", AppConstants.AppVersion);
+        Assert.Equal("2.6.1", AppConstants.AppVersion);
         Assert.Equal("com.doomisland.host", AppConstants.NativeMessagingHostName);
 
         var settings = new AppSettings();
