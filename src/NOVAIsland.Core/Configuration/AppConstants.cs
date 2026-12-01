@@ -10,10 +10,11 @@ public static class AppConstants
     public const string DefaultAppName = "DOOM Island";
     public const string DefaultShortName = "DOOM";
     public const string PublisherName = "ArcSubash";
-    public const string StorePackageName = "ArcSubash.DOOMIsland-DynamicIsland";
+    public const string StorePackageName = "ArcSubash.DOOMIslandDesktop";
     public const string StorePackagePublisher = "CN=AAFF5C79-617E-404B-893B-24B04B60D21C";
-    public const string StorePackageFamilyName = "ArcSubash.DOOMIsland-DynamicIsland_vafw60knffsyr";
-    public const string StorePackageSid = "S-1-15-2-1756612410-509526401-1413686036-2906866903-3647860765-3449130613-1752073460";
+    public const string StorePackageFamilyName = "ArcSubash.DOOMIslandDesktop_vafw60knffsyr";
+    public const string StorePackageSid = "S-1-15-2-3420248820-3315290472-3711675907-2922421225-92564448-2571477983-3885522024";
+    public const string StoreId = "9NKTQJ90HJPR";
     public const string AppVersion = "2.5.8";
     public const string AppDataFolderName = "DOOMIsland";
     public const string DatabaseFileName = "doom_island.db";

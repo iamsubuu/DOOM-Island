@@ -16,8 +16,11 @@ public sealed class AppConstantsTests
         Assert.Equal("DOOM Island", AppConstants.DefaultAppName);
         Assert.Equal("DOOM", AppConstants.DefaultShortName);
         Assert.Equal("ArcSubash", AppConstants.PublisherName);
-        Assert.Equal("ArcSubash.DOOMIsland-DynamicIsland", AppConstants.StorePackageName);
+        Assert.Equal("ArcSubash.DOOMIslandDesktop", AppConstants.StorePackageName);
         Assert.Equal("CN=AAFF5C79-617E-404B-893B-24B04B60D21C", AppConstants.StorePackagePublisher);
+        Assert.Equal("ArcSubash.DOOMIslandDesktop_vafw60knffsyr", AppConstants.StorePackageFamilyName);
+        Assert.Equal("S-1-15-2-3420248820-3315290472-3711675907-2922421225-92564448-2571477983-3885522024", AppConstants.StorePackageSid);
+        Assert.Equal("9NKTQJ90HJPR", AppConstants.StoreId);
         Assert.Equal("2.5.8", AppConstants.AppVersion);
         Assert.Equal("com.doomisland.host", AppConstants.NativeMessagingHostName);
 
